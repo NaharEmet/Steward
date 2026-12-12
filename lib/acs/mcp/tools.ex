@@ -5,6 +5,7 @@ defmodule Acs.MCP.Tools do
   alias Acs.MCP.Tools.DynamicTools
   alias Acs.MCP.Tools.FileHandlers
   alias Acs.MCP.Tools.MemoryHandlers
+  alias Acs.MCP.Tools.RecordHandlers
   alias Acs.MCP.Tools.ErrorHandlers
   alias Acs.MCP.Tools.DiagnosticHandlers
   alias Acs.MCP.Tools.SkillHandlers
@@ -47,6 +48,8 @@ defmodule Acs.MCP.Tools do
     "list_authority_levels" => "knowledge",
     "set_memory_status" => "knowledge",
     "update_memory" => "knowledge",
+    "settle_bet" => "knowledge",
+    "resolve_record_contest" => "knowledge",
     "generate_guidance_packet" => "knowledge",
     "ask" => "knowledge",
     # Specs tools
@@ -518,12 +521,17 @@ defmodule Acs.MCP.Tools do
       # Memory System Tools
       tool_def(
         "save_memory",
-        "Create a new proposed memory entry. Memories are stored in the database (append-only ledger); no filesystem directory setup is needed. Memories are ETERNAL TRUTHS — principles, invariants, or axioms that remain true and useful indefinitely. NOT events, not historical facts, not one-time occurrences. USE WHEN: you discover something that will stay relevant — a reusable learning, decision, pattern, invariant, or truth that other agents should know about forever. After completing significant work, save key insights so the collective knowledge grows. Returns proposed memory id and any conflict flags.\n\nTitle quality is critical: use a complete, specific statement that is self-explanatory without reading the content. Bad: \"Key learning from task abc123\" (tells you nothing). Good: \"HubSpot search API page_size = 200\" (tells you exactly what).\n\nContent must explain WHY, not just WHAT. A good memory reveals a non-obvious truth — something an agent would waste time discovering on their own. Content that just restates obvious code structure is noise.\n\nScope should match where the knowledge applies. Prefer specific code paths (lib/anantha_os/crm) over generic ones. One memory = one fact. Do not batch multiple unrelated learnings into one entry.\n\nExamples of GOOD memory topics:\n- \"LiveViews subscribing to PubSub must have catch-all handle_info to avoid crashes from unhandled messages\" — specific, actionable, explains why\n- \"The ACS loader extracts and indexes semantic content; it does NOT parse structural relationships\" — non-obvious, defines boundary\n- \"DynamicSupervisor children must have unique names or identical child specs will conflict\" — root cause pattern\n- \"HubSpot search API page_size = 200\" — exact number, saves debugging time\n- \"CRM error tuples must be propagated, not pattern-matched with _\" — concrete rule with rationale\n\nExamples of BAD memory topics (these are EVENTS, not eternal truths):\n- \"Fixed GenServer crashes in 3 ACS LiveViews\" (this is what you DID, not what you LEARNED)\n- \"Updated the memory schema on 2024-01-15\" (historical fact, will become stale)\n- \"Added new save_memory endpoint\" (one-time event, not a reusable principle)\n- \"Key learning from task abc123\" (vague — what was learned?)\n- \"ACS memory cleanup 2026-06-20\" (one-time event, not an eternal truth)\n\nWhat NOT to write:\n- Task feedback artifacts: \"Guidance rated as useful\" or \"Information gap identified\" — these belong in submit_task_feedback, not as eternal truths\n- Event logs: \"Fixed bug in X\", \"Added Y feature\", \"Cleanup on date Z\" — these are what happened, not what was learned\n- Obvious-from-code statements: restating what the code already makes clear (e.g., \"The function returns a tuple\") adds no value\n- Content too short to be useful: a single sentence with no why or context\n- Trivial or test-only content: patterns from test harnesses that don't apply to production code\n- Batch dumps: multiple unrelated learnings crammed into one entry — split them\n\nThe 'kind' field (e.g., observation, learning, warning, pattern, bug, decision, invariant, axiom) describes the TYPE of learning, but the CONTENT must always be an eternal truth or principle. Use `learning` for facts, `bug` for root cause patterns (not one-time fix notes), `pattern` for reusable approaches, `warning` for pitfalls, `decision` for tradeoffs, `axiom` only for truly foundational truths (rare).",
+        "Create a new proposed memory entry. Memories are stored in the database (append-only ledger); no filesystem directory setup is needed. Memories are ETERNAL TRUTHS — principles, invariants, or axioms that remain true and useful indefinitely. NOT events, not historical facts, not one-time occurrences. USE WHEN: you discover something that will stay relevant — a reusable learning, decision, pattern, invariant, or truth that other agents should know about forever. After completing significant work, save key insights so the collective knowledge grows. Returns proposed memory id and any conflict flags.\n\nTitle quality is critical: use a complete, specific statement that is self-explanatory without reading the content. Bad: \"Key learning from task abc123\" (tells you nothing). Good: \"HubSpot search API page_size = 200\" (tells you exactly what).\n\nContent must explain WHY, not just WHAT. A good memory reveals a non-obvious truth — something an agent would waste time discovering on their own. Content that just restates obvious code structure is noise.\n\nScope should match where the knowledge applies. Prefer specific code paths (lib/anantha_os/crm) over generic ones. One memory = one fact. Do not batch multiple unrelated learnings into one entry.\n\nExamples of GOOD memory topics:\n- \"LiveViews subscribing to PubSub must have catch-all handle_info to avoid crashes from unhandled messages\" — specific, actionable, explains why\n- \"The ACS loader extracts and indexes semantic content; it does NOT parse structural relationships\" — non-obvious, defines boundary\n- \"DynamicSupervisor children must have unique names or identical child specs will conflict\" — root cause pattern\n- \"HubSpot search API page_size = 200\" — exact number, saves debugging time\n- \"CRM error tuples must be propagated, not pattern-matched with _\" — concrete rule with rationale\n\nExamples of BAD memory topics (these are EVENTS, not eternal truths):\n- \"Fixed GenServer crashes in 3 ACS LiveViews\" (this is what you DID, not what you LEARNED)\n- \"Updated the memory schema on 2024-01-15\" (historical fact, will become stale)\n- \"Added new save_memory endpoint\" (one-time event, not a reusable principle)\n- \"Key learning from task abc123\" (vague — what was learned?)\n- \"ACS memory cleanup 2026-06-20\" (one-time event, not an eternal truth)\n\nWhat NOT to write:\n- Task feedback artifacts: \"Guidance rated as useful\" or \"Information gap identified\" — these belong in submit_task_feedback, not as eternal truths\n- Event logs: \"Fixed bug in X\", \"Added Y feature\", \"Cleanup on date Z\" — these are what happened, not what was learned\n- Obvious-from-code statements: restating what the code already makes clear (e.g., \"The function returns a tuple\") adds no value\n- Content too short to be useful: a single sentence with no why or context\n- Trivial or test-only content: patterns from test harnesses that don't apply to production code\n- Batch dumps: multiple unrelated learnings crammed into one entry — split them\n\nThe 'kind' field (e.g., observation, learning, warning, pattern, bug, decision, invariant, axiom) describes the TYPE of learning, but the CONTENT must always be an eternal truth or principle. Use `learning` for facts, `bug` for root cause patterns (not one-time fix notes), `pattern` for reusable approaches, `warning` for pitfalls, `decision` for tradeoffs, `axiom` only for truly foundational truths (rare).\n\nOPERATIONAL RECORDS (kinds `ledger`, `cursor`, `bet`) are the exception: dated change-log entries, review-progress pointers and time-bound bets. They are NOT judged as eternal truths. Each needs a `record` object with `evidence` (non-empty list of {type, ref}; type: task, memory, document, spec, commit, url, text). `ledger`: subject (+ optional change, decision: proposed|accepted|declined). `cursor`: subject + position — saving again for the same subject moves the one cursor in place. `bet`: claim, due_at (ISO date/datetime), settle_by (criteria). Records start proposed; the record verifier checks them against their evidence and approves, parks them for a human, or contests them (never rejects). List due bets with query_memories(due_before, settled: false) and settle with settle_bet.",
         %{
           "kind" => %{
             "type" => "string",
             "description" =>
-              "Memory kind: observation, learning, warning, pattern, bug, decision, invariant, axiom"
+              "Memory kind: observation, learning, warning, pattern, bug, decision, invariant, axiom — or an operational record: ledger, cursor, bet (requires `record`)"
+          },
+          "record" => %{
+            "type" => "object",
+            "description" =>
+              "Required for kinds ledger/cursor/bet, forbidden otherwise. Always: evidence [{type, ref}]. ledger: subject, change?, decision?. cursor: subject, position, as_of?. bet: claim, due_at, settle_by."
           },
           "title" => %{"type" => "string", "description" => "Title of the memory"},
           "content" => %{
@@ -672,7 +680,7 @@ defmodule Acs.MCP.Tools do
       ),
       tool_def(
         "query_memories",
-        "Query memories with optional filters. If `query` is provided, performs hybrid search (semantic + FTS) across titles, summaries, and content. If `query` is omitted, lists memories by filters. USE WHEN: starting a task that might have prior art, browsing what knowledge exists for a component, or checking status of proposed memories.",
+        "Query memories with optional filters. If `query` is provided, performs hybrid search (semantic + FTS) across titles, summaries, and content. If `query` is omitted, lists memories by filters. USE WHEN: starting a task that might have prior art, browsing what knowledge exists for a component, or checking status of proposed memories. For due bets pass `due_before` and/or `settled` (lists bets oldest-due first, proposed and approved, with their `record`).",
         %{
           "query" => %{
             "type" => "string",
@@ -713,9 +721,53 @@ defmodule Acs.MCP.Tools do
             "type" => "boolean",
             "description" =>
               "When true, include the memory's team and project labels in each result (default: false)."
+          },
+          "due_before" => %{
+            "type" => "string",
+            "description" =>
+              "Bets only: due on or before this ISO date/datetime (e.g. today, to settle due bets first)"
+          },
+          "settled" => %{
+            "type" => "boolean",
+            "description" => "Bets only: false = unsettled, true = settled"
           }
         },
         []
+      ),
+      tool_def(
+        "settle_bet",
+        "Settle a bet memory once: records outcome won|lost|void with evidence. The record verifier then checks the settlement against that evidence; a contradiction comes back as a contest, never a rejection. Author or editor only. A bet can be settled only once.",
+        %{
+          "memory_id" => %{"type" => "string", "description" => "The bet memory id"},
+          "outcome" => %{"type" => "string", "description" => "won, lost or void"},
+          "evidence" => %{
+            "type" => "array",
+            "items" => %{"type" => "object"},
+            "description" =>
+              "Non-empty list of {type, ref} showing the result (task, memory, document, spec, commit, url, text)"
+          },
+          "notes" => %{"type" => "string", "description" => "Optional settlement notes"}
+        },
+        ["memory_id", "outcome", "evidence"]
+      ),
+      tool_def(
+        "resolve_record_contest",
+        "Resolve a ledger/cursor/bet record the record verifier contested (its evidence contradicted it). Decide WITH A HUMAN first, then pass their name as decided_by. resolution: amend (patch `record`/`content`; it is verified again), uphold (the human confirms the record as written → approved), withdraw (drop the record → rejected). Closes the linked user task when allowed.",
+        %{
+          "memory_id" => %{"type" => "string", "description" => "The contested record's id"},
+          "resolution" => %{"type" => "string", "description" => "amend, uphold or withdraw"},
+          "decided_by" => %{
+            "type" => "string",
+            "description" => "The human who made the decision"
+          },
+          "record" => %{
+            "type" => "object",
+            "description" => "amend only: fields to merge into the record"
+          },
+          "content" => %{"type" => "string", "description" => "amend only: new content"},
+          "notes" => %{"type" => "string", "description" => "Why this was decided"}
+        },
+        ["memory_id", "resolution", "decided_by"]
       ),
       tool_def(
         "set_memory_status",
@@ -1310,6 +1362,8 @@ defmodule Acs.MCP.Tools do
     "set_member_authority_level" => &AuthorityHandlers.set_member_authority_level/1,
     "set_memory_status" => &MemoryHandlers.set_memory_status/1,
     "update_memory" => &MemoryHandlers.update_memory/1,
+    "settle_bet" => &RecordHandlers.settle_bet/1,
+    "resolve_record_contest" => &RecordHandlers.resolve_record_contest/1,
     "generate_guidance_packet" => &MemoryHandlers.generate_guidance_packet/1,
     "ask" => &QueryAgent.ask/1,
     "list_error_traces" => &ErrorHandlers.list_error_traces/1,

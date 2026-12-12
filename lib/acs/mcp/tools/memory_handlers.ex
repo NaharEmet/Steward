@@ -183,63 +183,121 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
       origin: args["origin"]
     ]
 
-    if query && query != "" do
-      search_opts = Keyword.put(base_opts, :mode, mode)
+    cond do
+      bet_filters?(args) ->
+        list_due_bets(args, base_opts, current_repo, include_team_project)
 
-      {memories, scores} = Acs.Memory.Search.search_with_scores(query, search_opts)
+      query && query != "" ->
+        search_memories(query, mode, min_relevance, base_opts, current_repo, include_team_project)
 
-      result =
-        memories
-        |> Enum.map(fn m ->
-          base = %{
-            id: m.id,
-            kind: m.kind,
-            status: m.status,
-            title: m.title,
-            summary: m.summary,
-            scope_path: m.scope_path,
-            importance: m.importance,
-            content: String.slice(m.content || "", 0, 500),
-            relevance: Map.get(scores, m.id),
-            created_by: decode_created_by(m.created_by_json),
-            visibility: m.visibility,
-            repo: repo_label(m.repo, current_repo),
-            origin: m.origin
-          }
+      true ->
+        list_memories(base_opts, current_repo, include_team_project)
+    end
+  end
 
-          if include_team_project,
-            do: Map.merge(base, %{team: m.team, project: m.project}),
-            else: base
-        end)
-        |> maybe_filter_by_relevance(min_relevance)
+  defp bet_filters?(args), do: not is_nil(args["due_before"]) or is_boolean(args["settled"])
 
-      {:ok, %{memories: result, count: length(result), mode: mode}}
+  # "Settle due bets first": list bets by due date / settlement, oldest due first.
+  defp list_due_bets(args, base_opts, current_repo, include_team_project) do
+    if args["due_before"] && is_nil(Acs.Memory.parse_due_at(args["due_before"])) do
+      {:error, "due_before must be an ISO date (2026-12-10) or datetime"}
     else
-      memories = Acs.Memory.Search.list(base_opts)
+      limit = args["limit"] || 50
 
-      result =
-        Enum.map(memories, fn m ->
-          base = %{
-            id: m.id,
-            kind: m.kind,
-            status: m.status,
-            title: m.title,
-            scope_path: m.scope_path,
-            importance: m.importance,
-            created_at: m.created_at,
-            updated_at: m.updated_at,
-            created_by: decode_created_by(m.created_by_json),
-            visibility: m.visibility,
-            repo: repo_label(m.repo, current_repo),
-            origin: m.origin
-          }
-
-          if include_team_project,
-            do: Map.merge(base, %{team: m.team, project: m.project}),
-            else: base
+      bets =
+        base_opts
+        |> Keyword.merge(kind: "bet", limit: 1_000)
+        |> then(fn opts ->
+          if args["status"], do: opts, else: Keyword.put(opts, :status, ~w(proposed approved))
         end)
+        |> Acs.Memory.Search.list()
+        |> Acs.MCP.Tools.RecordHandlers.due_bets(
+          due_before: args["due_before"],
+          settled: args["settled"]
+        )
+        |> Enum.sort_by(&(&1.record_json |> decode_record_json() |> Map.get("due_at", "")))
+        |> Enum.take(limit)
+        |> Enum.map(&memory_list_item(&1, current_repo, include_team_project))
 
-      {:ok, %{memories: result, count: length(result)}}
+      {:ok, %{memories: bets, count: length(bets)}}
+    end
+  end
+
+  defp search_memories(query, mode, min_relevance, base_opts, current_repo, include_team_project) do
+    search_opts = Keyword.put(base_opts, :mode, mode)
+
+    {memories, scores} = Acs.Memory.Search.search_with_scores(query, search_opts)
+
+    result =
+      memories
+      |> Enum.map(fn m ->
+        %{
+          id: m.id,
+          kind: m.kind,
+          status: m.status,
+          title: m.title,
+          summary: m.summary,
+          scope_path: m.scope_path,
+          importance: m.importance,
+          content: String.slice(m.content || "", 0, 500),
+          relevance: Map.get(scores, m.id),
+          created_by: decode_created_by(m.created_by_json),
+          visibility: m.visibility,
+          repo: repo_label(m.repo, current_repo),
+          origin: m.origin
+        }
+        |> maybe_put_team_project(m, include_team_project)
+      end)
+      |> maybe_filter_by_relevance(min_relevance)
+
+    {:ok, %{memories: result, count: length(result), mode: mode}}
+  end
+
+  defp list_memories(base_opts, current_repo, include_team_project) do
+    result =
+      base_opts
+      |> Acs.Memory.Search.list()
+      |> Enum.map(&memory_list_item(&1, current_repo, include_team_project))
+
+    {:ok, %{memories: result, count: length(result)}}
+  end
+
+  defp memory_list_item(m, current_repo, include_team_project) do
+    %{
+      id: m.id,
+      kind: m.kind,
+      status: m.status,
+      title: m.title,
+      scope_path: m.scope_path,
+      importance: m.importance,
+      created_at: m.created_at,
+      updated_at: m.updated_at,
+      created_by: decode_created_by(m.created_by_json),
+      visibility: m.visibility,
+      repo: repo_label(m.repo, current_repo),
+      origin: m.origin
+    }
+    |> maybe_put_record(m)
+    |> maybe_put_team_project(m, include_team_project)
+  end
+
+  defp maybe_put_team_project(item, m, true),
+    do: Map.merge(item, %{team: m.team, project: m.project})
+
+  defp maybe_put_team_project(item, _m, _), do: item
+
+  # Record kinds carry their structured record (evidence, due_at, settlement, contest).
+  defp maybe_put_record(item, %{record_json: json}) when is_binary(json),
+    do: Map.put(item, :record, decode_record_json(json))
+
+  defp maybe_put_record(item, _), do: item
+
+  defp decode_record_json(nil), do: %{}
+
+  defp decode_record_json(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = m} -> m
+      _ -> %{}
     end
   end
 

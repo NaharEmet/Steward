@@ -109,7 +109,9 @@ defmodule Acs.Memory.RecordVerifier do
   defp collect(threshold, offset, acc) do
     page =
       from(m in Schema,
-        where: m.kind in ^Acs.Memory.record_kinds() and m.status == "proposed",
+        where:
+          (m.kind in ^Acs.Memory.record_kinds() and m.status == "proposed") or
+            (m.kind == "bet" and m.status == "approved"),
         order_by: [asc: m.created_at, asc: m.id],
         limit: @page_size,
         offset: ^offset
@@ -131,6 +133,8 @@ defmodule Acs.Memory.RecordVerifier do
     cond do
       not is_map(record) -> false
       open_contest?(record) -> false
+      # Approved bets come back only to check a settlement.
+      row.status == "approved" and not is_map(record["settlement"]) -> false
       Map.get(flags, "record_hash") == record_hash(row, record) -> false
       is_nil(row.created_at) -> true
       true -> DateTime.compare(to_datetime(row.created_at), threshold) == :lt
@@ -148,7 +152,13 @@ defmodule Acs.Memory.RecordVerifier do
     public_id = Indexer.public_id(row.id, row.org)
 
     Acs.Org.with_current(row.org, fn ->
-      evidence = resolve_evidence(Map.get(record, "evidence", []), row.org)
+      settlement_evidence =
+        case record["settlement"] do
+          %{"evidence" => items} when is_list(items) -> items
+          _ -> []
+        end
+
+      evidence = resolve_evidence(List.wrap(record["evidence"]) ++ settlement_evidence, row.org)
 
       payload = %{
         "kind" => row.kind,
@@ -271,6 +281,10 @@ defmodule Acs.Memory.RecordVerifier do
     cond do
       llm_verdict == "contradicted" and resolved? ->
         contest(row, public_id, record, verdict, flags)
+
+      llm_verdict == "consistent" and resolved? and not missing? and row.status == "approved" ->
+        write_flags(row.id, flags)
+        :approved
 
       llm_verdict == "consistent" and resolved? and not missing? ->
         with {:ok, _} <-

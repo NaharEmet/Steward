@@ -246,7 +246,8 @@ defmodule Acs.Memory.StoreModeTest do
   end
 
   test "multi-tenant worker selection excludes filesystem memory workers" do
-    assert Acs.Application.memory_background_children(true, true) == [Acs.Memory.Auditor]
+    assert Acs.Application.memory_background_children(true, true) ==
+             [Acs.Memory.Auditor, Acs.Memory.RecordVerifier]
 
     assert Acs.Memory.FileWatcher in Acs.Application.memory_background_children(false, true)
     assert Acs.Memory.VaultSweeper in Acs.Application.memory_background_children(false, true)

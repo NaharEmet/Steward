@@ -115,6 +115,35 @@ defmodule Acs.LLM do
   end
 
   @doc """
+  Check an operational record (ledger, cursor, bet) against its resolved evidence.
+
+  `record` is the memory's title/content/kind plus its structured record;
+  `evidence` is the list built by `Acs.Memory.RecordVerifier`. Returns the decoded
+  JSON verdict (`consistent | contradicted | insufficient`).
+  """
+  @spec verify_record(String.t(), map(), list()) :: {:ok, map()} | {:error, term()}
+  def verify_record(memory_id, record, evidence) when is_map(record) and is_list(evidence) do
+    template = load_prompt!("memory", "verify_record")
+    {system_prompt, user_prompt} = split_template(template)
+
+    user_prompt =
+      user_prompt
+      |> String.replace("{{record_json}}", Jason.encode!(record))
+      |> String.replace("{{evidence_json}}", Jason.encode!(evidence))
+
+    case get_enabled_providers("record_verify") do
+      [] ->
+        {:error, :no_providers_enabled}
+
+      providers ->
+        case try_providers("record_verify", providers, {system_prompt, user_prompt}, memory_id) do
+          {:ok, evaluation, _meta} -> {:ok, evaluation}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  @doc """
   Classify a candidate skill before save (allow / sensitive / quality).
 
   Single-pass; returns raw decoded JSON from `skills/intake` prompt.

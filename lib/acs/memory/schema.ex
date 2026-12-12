@@ -44,6 +44,7 @@ defmodule Acs.Memory.Schema do
     field :authority_sort_order, :integer
     field :company_memory_id, :string
     field :head_revision_id, :string
+    field :record_json, :string
     timestamps(type: :utc_datetime, inserted_at: :created_at)
   end
 
@@ -78,12 +79,13 @@ defmodule Acs.Memory.Schema do
       :org,
       :authority_sort_order,
       :company_memory_id,
-      :head_revision_id
+      :head_revision_id,
+      :record_json
     ])
     |> validate_required([:id, :kind, :title, :content, :scope_path])
     |> validate_inclusion(
       :kind,
-      ~w(observation learning warning pattern bug decision invariant axiom context status work_note activity)
+      Acs.Memory.kind_types()
     )
     |> validate_inclusion(
       :status,

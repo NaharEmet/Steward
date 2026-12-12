@@ -168,5 +168,7 @@ defmodule Acs.Memory.Frontmatter do
 
   defp encode_scalar(value) when is_binary(value), do: Jason.encode!(value)
   defp encode_scalar(nil), do: "null"
+  # Nested collections (e.g. record.evidence) as JSON flow style — valid YAML.
+  defp encode_scalar(value) when is_map(value) or is_list(value), do: Jason.encode!(value)
   defp encode_scalar(value), do: to_string(value)
 end

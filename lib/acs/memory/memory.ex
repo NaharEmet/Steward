@@ -8,13 +8,21 @@ defmodule Acs.Memory do
   """
 
   @kind_types ~w(observation learning warning pattern bug decision invariant axiom
-                 context status work_note activity)
+                 context status work_note activity ledger cursor bet)
   @status_types Acs.Governance.Status.primary_statuses() ++ ~w(stale archived parse_error)
   @valid_verification_statuses ~w(proposed approved rejected)
 
   @auditable_kinds ~w(observation learning warning pattern bug decision invariant axiom)
   @embeddable_kinds ~w(observation learning warning pattern bug decision invariant axiom
-                       work_note)
+                       work_note ledger bet)
+
+  # Operational records: dated, evidence-backed entries (change ledger, review
+  # cursor, time-based bet). The eternal-truth auditor never sees them; the
+  # RecordVerifier checks them against the evidence they cite instead.
+  @record_kinds ~w(ledger cursor bet)
+  @evidence_types ~w(task memory document spec commit url text)
+  @ledger_decisions ~w(proposed accepted declined)
+  @bet_outcomes ~w(won lost void)
 
   @slug_cleanup_regex ~r/[^a-z0-9]+/
 
@@ -44,6 +52,7 @@ defmodule Acs.Memory do
     :visibility,
     :org,
     :authority_sort_order,
+    :record,
     :created_at,
     :updated_at
   ]
@@ -73,6 +82,7 @@ defmodule Acs.Memory do
           visibility: String.t(),
           org: String.t() | nil,
           authority_sort_order: integer() | nil,
+          record: map() | nil,
           created_at: String.t(),
           updated_at: String.t()
         }
@@ -84,10 +94,12 @@ defmodule Acs.Memory do
     kind = attrs["kind"] || "observation"
 
     default_status =
-      if kind in @auditable_kinds and
-           Application.get_env(:steward_acs, :memory_auditor_enabled, true),
-         do: "proposed",
-         else: "approved"
+      cond do
+        # Records always wait for the record verifier.
+        kind in @record_kinds -> "proposed"
+        kind in @auditable_kinds -> if(auditor_enabled?(), do: "proposed", else: "approved")
+        true -> "approved"
+      end
 
     struct(__MODULE__, %{
       id: attrs["id"] || generate_id(attrs),
@@ -129,6 +141,7 @@ defmodule Acs.Memory do
       visibility: attrs["visibility"] || "org",
       org: attrs["org"] || Acs.Org.current(),
       authority_sort_order: attrs["authority_sort_order"],
+      record: attrs["record"],
       created_at:
         attrs["created_at"] || get_in(attrs, ["timestamps", "created_at"]) ||
           DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -223,10 +236,129 @@ defmodule Acs.Memory do
          do: ["Invalid verification status: #{memory_map["verification"]["status"]}" | errors],
          else: errors
 
+    errors = validate_record(memory_map["kind"], memory_map["record"], errors)
+
     if errors == [], do: :ok, else: {:error, Enum.reverse(errors)}
   end
 
   def validate(_), do: {:error, ["Memory must be a map"]}
+
+  # Record kinds must carry a `record` map with evidence; other kinds must not.
+  defp validate_record(kind, record, errors) when kind in @record_kinds do
+    if is_map(record) do
+      errors
+      |> validate_evidence(record["evidence"])
+      |> validate_record_fields(kind, record)
+    else
+      ["#{kind} memories require a record map (with evidence)" | errors]
+    end
+  end
+
+  defp validate_record(_kind, nil, errors), do: errors
+
+  defp validate_record(kind, _record, errors),
+    do: [
+      "record is only allowed on #{Enum.join(@record_kinds, "/")} memories, not #{kind}" | errors
+    ]
+
+  defp validate_evidence(errors, [_ | _] = evidence) do
+    bad = Enum.reject(evidence, &valid_evidence?/1)
+
+    if bad == [],
+      do: errors,
+      else: [
+        "record.evidence items need type (#{Enum.join(@evidence_types, ", ")}) and a non-empty ref"
+        | errors
+      ]
+  end
+
+  defp validate_evidence(errors, _),
+    do: ["record.evidence must be a non-empty list of {type, ref}" | errors]
+
+  defp valid_evidence?(%{"type" => type, "ref" => ref})
+       when type in @evidence_types and is_binary(ref),
+       do: String.trim(ref) != ""
+
+  defp valid_evidence?(_), do: false
+
+  defp validate_record_fields(errors, "ledger", record) do
+    errors
+    |> require_record_string(record, "subject", "ledger")
+    |> then(fn errs ->
+      case record["decision"] do
+        nil ->
+          errs
+
+        d when d in @ledger_decisions ->
+          errs
+
+        d ->
+          ["record.decision '#{d}' must be one of: #{Enum.join(@ledger_decisions, ", ")}" | errs]
+      end
+    end)
+  end
+
+  defp validate_record_fields(errors, "cursor", record) do
+    errors
+    |> require_record_string(record, "subject", "cursor")
+    |> require_record_string(record, "position", "cursor")
+  end
+
+  defp validate_record_fields(errors, "bet", record) do
+    errors =
+      errors
+      |> require_record_string(record, "settle_by", "bet")
+      |> require_record_string(record, "due_at", "bet")
+
+    errors =
+      case record["due_at"] do
+        d when is_binary(d) and d != "" ->
+          if parse_due_at(d),
+            do: errors,
+            else: ["record.due_at must be ISO8601 (date or datetime)" | errors]
+
+        _ ->
+          errors
+      end
+
+    case record["settlement"] do
+      nil ->
+        errors
+
+      %{"outcome" => o} when o in @bet_outcomes ->
+        errors
+
+      _ ->
+        ["record.settlement.outcome must be one of: #{Enum.join(@bet_outcomes, ", ")}" | errors]
+    end
+  end
+
+  defp require_record_string(errors, record, field, kind) do
+    case record[field] do
+      v when is_binary(v) and v != "" -> errors
+      _ -> ["#{kind} record requires #{field}" | errors]
+    end
+  end
+
+  @doc """
+  Parses a bet `due_at` (ISO8601 datetime or date) to a UTC DateTime.
+  A bare date is due at the end of that day (UTC). Returns nil when unparseable.
+  """
+  @spec parse_due_at(term()) :: DateTime.t() | nil
+  def parse_due_at(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, dt, _} ->
+        dt
+
+      _ ->
+        case Date.from_iso8601(value) do
+          {:ok, date} -> DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
+          _ -> nil
+        end
+    end
+  end
+
+  def parse_due_at(_), do: nil
 
   @doc """
   Converts a Memory struct to a map suitable for YAML serialization.
@@ -259,6 +391,8 @@ defmodule Acs.Memory do
       "created_at" => memory.created_at,
       "updated_at" => memory.updated_at
     }
+    # Only present when set, so snapshot hashes of existing memories are unchanged.
+    |> then(fn map -> if memory.record, do: Map.put(map, "record", memory.record), else: map end)
   end
 
   @doc """
@@ -321,4 +455,12 @@ defmodule Acs.Memory do
   def auditable_kinds, do: @auditable_kinds
   @doc false
   def embeddable_kinds, do: @embeddable_kinds
+  @doc false
+  defp auditor_enabled?, do: Application.get_env(:steward_acs, :memory_auditor_enabled, true)
+
+  def record_kinds, do: @record_kinds
+  @doc false
+  def evidence_types, do: @evidence_types
+  @doc "True for operational record kinds (ledger, cursor, bet)."
+  def record_kind?(kind), do: kind in @record_kinds
 end

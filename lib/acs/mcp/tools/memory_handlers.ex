@@ -45,7 +45,13 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     # is reused for both duplicate detection and storage.
     embed_task = maybe_spawn_embed_task(args)
 
-    {:ok, intake} = Acs.Memory.Intake.review(args)
+    # Operational records (ledger/cursor/bet) are dated by design: skip the
+    # eternal-truth LLM intake and keep only the offline sensitivity triage.
+    {:ok, intake} =
+      if Acs.Memory.record_kind?(args["kind"]),
+        do: {:ok, Acs.Memory.Intake.heuristic_review(args)},
+        else: Acs.Memory.Intake.review(args)
+
     args = merge_intake_into_args(args, intake)
 
     person = resolve_about_person_record(args, org)
@@ -86,15 +92,18 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     # fall back to the session repo declared in the coding system prompt.
     repo = current_repo(args)
 
+    record = decode_record_arg(args["record"])
+
     memory_map =
       %{
         "id" =>
           Acs.Memory.generate_id(%{
             "kind" => kind,
-            "title" => title,
+            "title" => record_id_title(kind, title, record),
             "scope_path" => scope_path,
             "repo" => repo
           }),
+        "record" => record,
         "kind" => kind,
         "title" => title,
         "summary" => summary,
@@ -174,63 +183,121 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
       origin: args["origin"]
     ]
 
-    if query && query != "" do
-      search_opts = Keyword.put(base_opts, :mode, mode)
+    cond do
+      bet_filters?(args) ->
+        list_due_bets(args, base_opts, current_repo, include_team_project)
 
-      {memories, scores} = Acs.Memory.Search.search_with_scores(query, search_opts)
+      query && query != "" ->
+        search_memories(query, mode, min_relevance, base_opts, current_repo, include_team_project)
 
-      result =
-        memories
-        |> Enum.map(fn m ->
-          base = %{
-            id: m.id,
-            kind: m.kind,
-            status: m.status,
-            title: m.title,
-            summary: m.summary,
-            scope_path: m.scope_path,
-            importance: m.importance,
-            content: String.slice(m.content || "", 0, 500),
-            relevance: Map.get(scores, m.id),
-            created_by: decode_created_by(m.created_by_json),
-            visibility: m.visibility,
-            repo: repo_label(m.repo, current_repo),
-            origin: m.origin
-          }
+      true ->
+        list_memories(base_opts, current_repo, include_team_project)
+    end
+  end
 
-          if include_team_project,
-            do: Map.merge(base, %{team: m.team, project: m.project}),
-            else: base
-        end)
-        |> maybe_filter_by_relevance(min_relevance)
+  defp bet_filters?(args), do: not is_nil(args["due_before"]) or is_boolean(args["settled"])
 
-      {:ok, %{memories: result, count: length(result), mode: mode}}
+  # "Settle due bets first": list bets by due date / settlement, oldest due first.
+  defp list_due_bets(args, base_opts, current_repo, include_team_project) do
+    if args["due_before"] && is_nil(Acs.Memory.parse_due_at(args["due_before"])) do
+      {:error, "due_before must be an ISO date (2026-12-10) or datetime"}
     else
-      memories = Acs.Memory.Search.list(base_opts)
+      limit = args["limit"] || 50
 
-      result =
-        Enum.map(memories, fn m ->
-          base = %{
-            id: m.id,
-            kind: m.kind,
-            status: m.status,
-            title: m.title,
-            scope_path: m.scope_path,
-            importance: m.importance,
-            created_at: m.created_at,
-            updated_at: m.updated_at,
-            created_by: decode_created_by(m.created_by_json),
-            visibility: m.visibility,
-            repo: repo_label(m.repo, current_repo),
-            origin: m.origin
-          }
-
-          if include_team_project,
-            do: Map.merge(base, %{team: m.team, project: m.project}),
-            else: base
+      bets =
+        base_opts
+        |> Keyword.merge(kind: "bet", limit: 1_000)
+        |> then(fn opts ->
+          if args["status"], do: opts, else: Keyword.put(opts, :status, ~w(proposed approved))
         end)
+        |> Acs.Memory.Search.list()
+        |> Acs.MCP.Tools.RecordHandlers.due_bets(
+          due_before: args["due_before"],
+          settled: args["settled"]
+        )
+        |> Enum.sort_by(&(&1.record_json |> decode_record_json() |> Map.get("due_at", "")))
+        |> Enum.take(limit)
+        |> Enum.map(&memory_list_item(&1, current_repo, include_team_project))
 
-      {:ok, %{memories: result, count: length(result)}}
+      {:ok, %{memories: bets, count: length(bets)}}
+    end
+  end
+
+  defp search_memories(query, mode, min_relevance, base_opts, current_repo, include_team_project) do
+    search_opts = Keyword.put(base_opts, :mode, mode)
+
+    {memories, scores} = Acs.Memory.Search.search_with_scores(query, search_opts)
+
+    result =
+      memories
+      |> Enum.map(fn m ->
+        %{
+          id: m.id,
+          kind: m.kind,
+          status: m.status,
+          title: m.title,
+          summary: m.summary,
+          scope_path: m.scope_path,
+          importance: m.importance,
+          content: String.slice(m.content || "", 0, 500),
+          relevance: Map.get(scores, m.id),
+          created_by: decode_created_by(m.created_by_json),
+          visibility: m.visibility,
+          repo: repo_label(m.repo, current_repo),
+          origin: m.origin
+        }
+        |> maybe_put_team_project(m, include_team_project)
+      end)
+      |> maybe_filter_by_relevance(min_relevance)
+
+    {:ok, %{memories: result, count: length(result), mode: mode}}
+  end
+
+  defp list_memories(base_opts, current_repo, include_team_project) do
+    result =
+      base_opts
+      |> Acs.Memory.Search.list()
+      |> Enum.map(&memory_list_item(&1, current_repo, include_team_project))
+
+    {:ok, %{memories: result, count: length(result)}}
+  end
+
+  defp memory_list_item(m, current_repo, include_team_project) do
+    %{
+      id: m.id,
+      kind: m.kind,
+      status: m.status,
+      title: m.title,
+      scope_path: m.scope_path,
+      importance: m.importance,
+      created_at: m.created_at,
+      updated_at: m.updated_at,
+      created_by: decode_created_by(m.created_by_json),
+      visibility: m.visibility,
+      repo: repo_label(m.repo, current_repo),
+      origin: m.origin
+    }
+    |> maybe_put_record(m)
+    |> maybe_put_team_project(m, include_team_project)
+  end
+
+  defp maybe_put_team_project(item, m, true),
+    do: Map.merge(item, %{team: m.team, project: m.project})
+
+  defp maybe_put_team_project(item, _m, _), do: item
+
+  # Record kinds carry their structured record (evidence, due_at, settlement, contest).
+  defp maybe_put_record(item, %{record_json: json}) when is_binary(json),
+    do: Map.put(item, :record, decode_record_json(json))
+
+  defp maybe_put_record(item, _), do: item
+
+  defp decode_record_json(nil), do: %{}
+
+  defp decode_record_json(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = m} -> m
+      _ -> %{}
     end
   end
 
@@ -958,6 +1025,77 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     {:ok, result}
   end
 
+  # Cursor: one row per subject+scope. A repeat save moves the pointer in place
+  # (revision history keeps the old positions) instead of creating a duplicate.
+  defp do_save_with_validation(
+         %Acs.Memory{kind: "cursor"} = memory,
+         memory_map,
+         embed_task,
+         ctx,
+         store_opts
+       ) do
+    shutdown_embed_task(embed_task)
+
+    case Acs.Memory.Indexer.get_memory(memory.id, Acs.Org.current()) do
+      nil ->
+        save_with_flags(memory, memory_map, store_opts, [], :skipped, nil)
+
+      existing ->
+        if Acs.Abac.creator?(ctx, existing) or Acs.Abac.can_edit?(ctx, existing) do
+          patch = %{
+            "record" => memory.record,
+            "content" => memory.content,
+            "title" => memory.title
+          }
+
+          case Acs.Memory.Store.revise(
+                 memory.id,
+                 patch,
+                 Keyword.put(store_opts, :message, "Move cursor #{memory.id}")
+               ) do
+            {:ok, _} ->
+              {:ok,
+               %{
+                 id: memory.id,
+                 status: existing.status,
+                 updated: true,
+                 message:
+                   "Cursor moved to #{memory.record["position"]}; queued for re-verification"
+               }}
+
+            {:error, reasons} when is_list(reasons) ->
+              {:error, "Validation failed: #{Enum.join(reasons, "; ")}"}
+
+            other ->
+              other
+          end
+        else
+          duplicate_response(existing, "A cursor for this subject already exists.", ctx)
+        end
+    end
+  end
+
+  # Ledger/bet entries share title prefixes by design: only the exact-id check
+  # applies, never semantic/lexical near-duplicate blocking.
+  defp do_save_with_validation(
+         %Acs.Memory{kind: kind} = memory,
+         memory_map,
+         embed_task,
+         ctx,
+         store_opts
+       )
+       when kind in ["ledger", "bet"] do
+    case check_exact_memory_duplicate(memory.id) do
+      {:duplicate, existing, reason} ->
+        shutdown_embed_task(embed_task)
+        duplicate_response(existing, reason, ctx)
+
+      :ok ->
+        {:ok, embedding_result} = await_embedding(embed_task)
+        save_with_flags(memory, memory_map, store_opts, [], embedding_result, nil)
+    end
+  end
+
   defp do_save_with_validation(memory, memory_map, embed_task, ctx, store_opts) do
     case check_exact_memory_duplicate(memory.id) do
       {:duplicate, existing, reason} ->
@@ -1053,6 +1191,26 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
         other
     end
   end
+
+  # MCP clients may send the record object as a JSON string.
+  defp decode_record_arg(nil), do: nil
+  defp decode_record_arg(record) when is_map(record), do: record
+
+  defp decode_record_arg(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, map} when is_map(map) -> map
+      _ -> json
+    end
+  end
+
+  defp decode_record_arg(other), do: other
+
+  # Cursor ids key on the subject so every save for a subject hits one row.
+  defp record_id_title("cursor", _title, %{"subject" => subject})
+       when is_binary(subject) and subject != "",
+       do: "cursor " <> subject
+
+  defp record_id_title(_kind, title, _record), do: title
 
   # MCP clients sometimes send JSON-encoded arrays as strings.
   defp coerce_string_list(nil), do: []

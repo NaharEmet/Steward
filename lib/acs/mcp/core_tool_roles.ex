@@ -61,6 +61,8 @@ defmodule Acs.MCP.CoreToolRoles do
     query_memories
     set_memory_status
     update_memory
+    settle_bet
+    resolve_record_contest
     get_person_status
     set_person_status
     list_authority_levels

@@ -288,18 +288,20 @@ defmodule Acs.Application do
   @doc false
   def memory_background_children(_multi_tenant?, false), do: []
 
-  def memory_background_children(true, true) do
+  # The record verifier runs even with the auditor disabled: records always
+  # start proposed and only it can approve them.
+  def memory_background_children(true, true),
+    do: auditor_children() ++ [Acs.Memory.RecordVerifier]
+
+  def memory_background_children(false, true) do
+    auditor_children() ++
+      [Acs.Memory.RecordVerifier, Acs.Memory.FileWatcher, Acs.Memory.VaultSweeper]
+  end
+
+  defp auditor_children do
     if Application.get_env(:steward_acs, :memory_auditor_enabled, true),
       do: [Acs.Memory.Auditor],
       else: []
-  end
-
-  def memory_background_children(false, true) do
-    if Application.get_env(:steward_acs, :memory_auditor_enabled, true) do
-      [Acs.Memory.Auditor, Acs.Memory.FileWatcher, Acs.Memory.VaultSweeper]
-    else
-      [Acs.Memory.FileWatcher, Acs.Memory.VaultSweeper]
-    end
   end
 
   defp vault_configured? do

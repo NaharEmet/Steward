@@ -34,10 +34,15 @@ At the end of any coding or chat ACS task, before `release_work`, decide which k
    - → `specs_propose` with purpose / invariants / workflows (or `document_type: "spec"`).
 4. Else: is it a **short eternal truth**?
    - → `save_memory(kind, title, content, scope_path)` — read memory_protocol first.
-5. Else: does a memory with the **same title/scope already exist** (from `ask`/`query_memories`), or did `save_memory` reject the save as a duplicate?
+5. Else: is it an **operational record**, meaning a dated change-log entry, a review-progress pointer or a time-bound bet?
+   - → `save_memory` with kind `ledger`, `cursor` or `bet` and a `record` that cites `evidence` ([{type, ref}]: task, memory, document, spec, commit, url, text). Records are not judged as eternal truths. The record verifier checks them against their evidence. It approves a record, parks it for a human, or contests it, and it never rejects one.
+   - A `cursor` is one row per subject: save again to move it.
+   - Bets need `due_at` and `settle_by`. List due bets with `query_memories(due_before: <today>, settled: false)` and settle each with `settle_bet` (once).
+   - A contest shows up as `open_record_contests` in your guidance packet and as a user task for the human. Decide with them, then call `resolve_record_contest` (amend | uphold | withdraw, `decided_by`).
+6. Else: does a memory with the **same title/scope already exist** (from `ask`/`query_memories`), or did `save_memory` reject the save as a duplicate?
    - → `update_memory` — resolve by `memory_id`, or by `title` + `scope_path`; replace only the provided fields; ledger keeps provenance. No create fallback — new truths go through `save_memory`.
-6. Pick **one** primary store. Do not dump the same content into all four.
-7. Then: unlock → `release_work` → `submit_task_feedback` last.
+7. Pick **one** primary store. Do not dump the same content into all four.
+8. Then: unlock → `release_work` → `submit_task_feedback` last.
 
 ## Verification
 - Saved entry is findable via `skill_get` / `query_specs` / `ask` / `query_memories` as appropriate.

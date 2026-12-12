@@ -19,6 +19,7 @@ Steward ACS is an **infrastructure layer** for multi-agent coordination. It runs
 | **Task Lifecycle** | Create, claim, release work units. 10-minute auto-release prevents stuck tasks. Similar-task detection prevents duplicate work. |
 | **File Locking** | Lock files before editing. Prevents multi-agent edit conflicts. Auto-releases with task lifecycle. |
 | **Knowledge Memory** | Persistent "eternal truths" — patterns, decisions, warnings shared across all agents. LLM-powered semantic search. |
+| **Operational Records** | `ledger` (change-log entries), `cursor` (one review-progress pointer per subject) and `bet` (claims with a due date and a settlement) memories. Each cites evidence. A record verifier checks records against that evidence instead of the eternal-truth auditor. When a record contradicts its evidence, it goes back to its author to resolve with a human. It is never rejected. |
 | **MCP Tool Gateway** | Expose any REST API as an agent-callable MCP tool. YAML-defined, hot-reloadable, no server restart. |
 | **Agent Presence** | Real-time tracking of every agent's current task, purpose, application, and component. |
 | **Specs & Documents** | **Specs** = code module docs (purpose, invariants, workflows). **Documents** = non-code artifacts (policies, briefs, marketing). Same store; guidance packets surface both. |
@@ -153,6 +154,7 @@ The file watcher debounces events (1000ms) and excludes `.obsidian/` internal fi
 | `AUDITOR_INTERVAL` | No | `30000` | Memory auditor polling interval (ms) |
 | `MEMORY_AUDITOR_ENABLED` | No | `true` in prod | Enable background memory quality audits |
 | `MEMORY_INTAKE_LLM` | No | `true` in prod | Enable pre-save LLM intake checks |
+| `LLM_PRIORITY_RECORD_VERIFY` | No | — | Provider order for the record verifier (see `Acs.LLMRouter` for region and call-type variants) |
 | `OLLAMA_URL` | No | `http://localhost:11434` | Ollama endpoint for local embeddings |
 | `MEMORY_STORE` | No | `yaml` | Storage format: `yaml` or `obsidian` |
 | `OBSIDIAN_VAULT_PATH` | No | — | Filesystem path to Obsidian vault |
@@ -223,7 +225,7 @@ All tools are prefixed `acs_*` when called by agents.
 | Category | Tools |
 |---|---|
 | **Core** | `create_work`, `claim_work`, `release_work`, `lock_file`, `unlock_file`, `get_present_status`, `list_tasks`, `sleep`, `wake`, `help` |
-| **Knowledge** | `save_memory`, `query_memories`, `set_memory_status`, `generate_guidance_packet` |
+| **Knowledge** | `save_memory`, `query_memories`, `set_memory_status`, `update_memory`, `settle_bet`, `resolve_record_contest`, `generate_guidance_packet` |
 | **Cognition** | `cognition_get`, `cognition_search`, `cognition_propose`, `cognition_approve`, `cognition_reject`, `cognition_list`, `cognition_list_undocumented` |
 | **Diagnostic** | `config_lookup`, `connection_diagnostic`, `query_memories`, `memory_health_check`, `get_logs` |
 | **Error** | `list_error_traces`, `ack_error_trace`, `resolve_error_trace`, `create_task_from_error_trace` |

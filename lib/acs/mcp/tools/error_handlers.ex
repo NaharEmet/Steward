@@ -254,128 +254,103 @@ defmodule Acs.MCP.Tools.ErrorHandlers do
   defp encode_array_field(list) when is_list(list), do: Jason.encode!(list)
   defp encode_array_field(value), do: value
 
-  defp generate_memories_from_feedback(feedback, args) do
-    task_id = args["task_id"]
-    is_standalone = is_standalone_feedback?(task_id)
-    scope_path = derive_scope_from_task(task_id) || "agent_coordination_system/feedback"
+  # Each feedback field becomes its own proposed memory. The title is built
+  # from the content ("Issue: lock_file failed under …") so a reviewer can
+  # triage it from a list, and the id hashes scope + content so two different
+  # submissions never share an id (generic titles used to collide and each new
+  # submission silently overwrote the previous one).
+  @feedback_fields [
+    {"learned_for_agents", "learning", "Learning"},
+    {"had_issues", "warning", "Issue"},
+    {"improvements", "learning", "Improvement request"},
+    {"tools_wish_list", "pattern", "Tool request"},
+    {"info_needed", "observation", "Information gap"},
+    {"guidance_missing", "observation", "Guidance gap"}
+  ]
 
-    if learned = args["learned_for_agents"] do
-      save_feedback_memory(
-        "learning",
-        if(is_standalone,
-          do: "Agent learning from chat interaction",
-          else: "Key learning from task #{String.slice(task_id, 0, 8)}"
-        ),
-        learned,
-        scope_path,
-        args
-      )
+  @feedback_title_max 100
+
+  defp generate_memories_from_feedback(_feedback, args) do
+    scope_path =
+      derive_scope_from_task(args["task_id"]) || "agent_coordination_system/feedback"
+
+    for {field, kind, label} <- @feedback_fields,
+        content = feedback_text(args[field]),
+        content != nil do
+      save_feedback_memory(kind, feedback_title(label, content), content, scope_path, args)
     end
 
-    if had_issues = args["had_issues"] do
-      save_feedback_memory(
-        "warning",
-        if(is_standalone,
-          do: "Issue or obstacle encountered",
-          else: "Issue encountered in task #{String.slice(task_id, 0, 8)}"
-        ),
-        had_issues,
-        scope_path,
-        args
-      )
-    end
+    case feedback_list(args["guidance_items_confusing"]) do
+      nil ->
+        :ok
 
-    if improvements = args["improvements"] do
-      save_feedback_memory(
-        "learning",
-        "Improvement suggestion from agent feedback",
-        improvements,
-        scope_path,
-        args
-      )
-    end
+      items ->
+        content = "Confusing items: #{items}"
 
-    if tools_wish_list = args["tools_wish_list"] do
-      save_feedback_memory(
-        "pattern",
-        "Tool request from agent feedback",
-        tools_wish_list,
-        scope_path,
-        args
-      )
-    end
-
-    if info_needed = args["info_needed"] do
-      save_feedback_memory(
-        "observation",
-        if(is_standalone,
-          do: "Information gap or missing knowledge",
-          else: "Information gap identified in task"
-        ),
-        info_needed,
-        scope_path,
-        args
-      )
-    end
-
-    if guidance_useful = feedback.guidance_useful do
-      save_feedback_memory(
-        "observation",
-        "Guidance packet rated as #{if guidance_useful == true, do: "useful", else: "not useful"}",
-        "Agent rated guidance #{if guidance_useful == true, do: "as helpful", else: "as not helpful"} for this interaction",
-        scope_path,
-        args
-      )
-    end
-
-    if (helpful_items = args["guidance_items_helpful"]) && is_list(helpful_items) &&
-         helpful_items != [] do
-      save_feedback_memory(
-        "learning",
-        "Guidance items that helped",
-        "Helpful items: #{Enum.join(helpful_items, ", ")}",
-        scope_path,
-        args
-      )
-    end
-
-    if (confusing_items = args["guidance_items_confusing"]) && is_list(confusing_items) &&
-         confusing_items != [] do
-      save_feedback_memory(
-        "warning",
-        "Guidance items that were confusing or unhelpful",
-        "Confusing items: #{Enum.join(confusing_items, ", ")}",
-        scope_path,
-        args
-      )
-    end
-
-    if guidance_missing = args["guidance_missing"] do
-      save_feedback_memory(
-        "observation",
-        "Guidance gap identified",
-        guidance_missing,
-        scope_path,
-        args
-      )
+        save_feedback_memory(
+          "warning",
+          "Confusing guidance: #{items}" |> truncate_title(),
+          content,
+          scope_path,
+          args
+        )
     end
   end
 
-  defp is_standalone_feedback?(task_id) when is_binary(task_id) do
-    case Acs.Acs.get_task(task_id) do
-      nil -> true
-      _ -> false
+  defp feedback_text(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      text -> text
     end
   end
 
-  defp is_standalone_feedback?(_), do: true
+  defp feedback_text(_), do: nil
+
+  defp feedback_list(items) when is_list(items) and items != [], do: Enum.join(items, ", ")
+  defp feedback_list(_), do: nil
+
+  @doc false
+  def feedback_title(label, content) do
+    headline =
+      content
+      |> String.split(~r/(?<=[.!?])\s+|\n/, parts: 2)
+      |> hd()
+      |> String.replace(~r/\s+/, " ")
+      |> String.trim()
+      |> String.trim_trailing(".")
+
+    truncate_title("#{label}: #{headline}")
+  end
+
+  defp truncate_title(title) do
+    if String.length(title) <= @feedback_title_max do
+      title
+    else
+      cut = String.slice(title, 0, @feedback_title_max - 1)
+
+      cut =
+        case String.split(cut, " ") do
+          [_single] -> cut
+          words -> words |> Enum.drop(-1) |> Enum.join(" ")
+        end
+
+      Regex.replace(~r/[,;:\-\s]+$/, cut, "") <> "…"
+    end
+  end
+
+  @doc false
+  def feedback_memory_id(kind, title, content, scope_path) do
+    base = Acs.Memory.generate_id(%{"kind" => kind, "title" => title, "scope_path" => scope_path})
+    hash = :crypto.hash(:md5, content) |> Base.encode16() |> String.slice(0, 6)
+    "#{base}_#{hash}"
+  end
 
   defp save_feedback_memory(kind, title, content, scope_path, args) do
     org = Acs.Org.current()
 
     memory_map =
       %{
-        "id" => Acs.Memory.generate_id(%{"kind" => kind, "title" => title}),
+        "id" => feedback_memory_id(kind, title, content, scope_path),
         "kind" => kind,
         "status" => "proposed",
         "title" => title,

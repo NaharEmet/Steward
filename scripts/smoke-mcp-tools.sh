@@ -151,6 +151,8 @@ declare -A EXPECT_ERROR=(
   [create_task_from_error_trace]=1
   [set_member_authority_level]=1
   [resolve_user_task]=1
+  [settle_bet]=1
+  [resolve_record_contest]=1
 )
 
 id=10
@@ -333,8 +335,10 @@ ARGS_JSON='{
   "query": {"sql": "SELECT 1", "purpose": "tool smoke"},
   "resolve_error_trace": {"trace_id": "__nonexistent__"},
   "resolve_user_task": {"agent_id": "test_runner", "task_id": "__nonexistent__", "outcome": "dismiss"},
+  "resolve_record_contest": {"memory_id": "__nonexistent__", "resolution": "uphold", "decided_by": "smoke"},
   "set_member_authority_level": {"email": "smoke-'$RUN_ID'@example.com", "rank": "standard"},
   "set_person_status": {"name": "smoke", "status": "Engineer"},
+  "settle_bet": {"memory_id": "__nonexistent__", "outcome": "void", "evidence": [{"type": "text", "ref": "smoke"}]},
   "time": {"action": "get"}
 }'
 

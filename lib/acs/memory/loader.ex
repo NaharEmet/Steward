@@ -667,6 +667,9 @@ defmodule Acs.Memory.Loader do
     end
   end
 
+  # Nested maps/lists inside list items (e.g. record.evidence) are written as
+  # JSON flow collections, which are valid YAML and parse back unchanged.
+  defp encode_scalar(value) when is_map(value) or is_list(value), do: Jason.encode!(value)
   defp encode_scalar(value), do: to_string(value)
 
   @doc """

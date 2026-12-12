@@ -45,7 +45,13 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     # is reused for both duplicate detection and storage.
     embed_task = maybe_spawn_embed_task(args)
 
-    {:ok, intake} = Acs.Memory.Intake.review(args)
+    # Operational records (ledger/cursor/bet) are dated by design: skip the
+    # eternal-truth LLM intake and keep only the offline sensitivity triage.
+    {:ok, intake} =
+      if Acs.Memory.record_kind?(args["kind"]),
+        do: {:ok, Acs.Memory.Intake.heuristic_review(args)},
+        else: Acs.Memory.Intake.review(args)
+
     args = merge_intake_into_args(args, intake)
 
     person = resolve_about_person_record(args, org)
@@ -86,15 +92,18 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     # fall back to the session repo declared in the coding system prompt.
     repo = current_repo(args)
 
+    record = decode_record_arg(args["record"])
+
     memory_map =
       %{
         "id" =>
           Acs.Memory.generate_id(%{
             "kind" => kind,
-            "title" => title,
+            "title" => record_id_title(kind, title, record),
             "scope_path" => scope_path,
             "repo" => repo
           }),
+        "record" => record,
         "kind" => kind,
         "title" => title,
         "summary" => summary,
@@ -958,6 +967,77 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
     {:ok, result}
   end
 
+  # Cursor: one row per subject+scope. A repeat save moves the pointer in place
+  # (revision history keeps the old positions) instead of creating a duplicate.
+  defp do_save_with_validation(
+         %Acs.Memory{kind: "cursor"} = memory,
+         memory_map,
+         embed_task,
+         ctx,
+         store_opts
+       ) do
+    shutdown_embed_task(embed_task)
+
+    case Acs.Memory.Indexer.get_memory(memory.id, Acs.Org.current()) do
+      nil ->
+        save_with_flags(memory, memory_map, store_opts, [], :skipped, nil)
+
+      existing ->
+        if Acs.Abac.creator?(ctx, existing) or Acs.Abac.can_edit?(ctx, existing) do
+          patch = %{
+            "record" => memory.record,
+            "content" => memory.content,
+            "title" => memory.title
+          }
+
+          case Acs.Memory.Store.revise(
+                 memory.id,
+                 patch,
+                 Keyword.put(store_opts, :message, "Move cursor #{memory.id}")
+               ) do
+            {:ok, _} ->
+              {:ok,
+               %{
+                 id: memory.id,
+                 status: existing.status,
+                 updated: true,
+                 message:
+                   "Cursor moved to #{memory.record["position"]}; queued for re-verification"
+               }}
+
+            {:error, reasons} when is_list(reasons) ->
+              {:error, "Validation failed: #{Enum.join(reasons, "; ")}"}
+
+            other ->
+              other
+          end
+        else
+          duplicate_response(existing, "A cursor for this subject already exists.", ctx)
+        end
+    end
+  end
+
+  # Ledger/bet entries share title prefixes by design: only the exact-id check
+  # applies, never semantic/lexical near-duplicate blocking.
+  defp do_save_with_validation(
+         %Acs.Memory{kind: kind} = memory,
+         memory_map,
+         embed_task,
+         ctx,
+         store_opts
+       )
+       when kind in ["ledger", "bet"] do
+    case check_exact_memory_duplicate(memory.id) do
+      {:duplicate, existing, reason} ->
+        shutdown_embed_task(embed_task)
+        duplicate_response(existing, reason, ctx)
+
+      :ok ->
+        {:ok, embedding_result} = await_embedding(embed_task)
+        save_with_flags(memory, memory_map, store_opts, [], embedding_result, nil)
+    end
+  end
+
   defp do_save_with_validation(memory, memory_map, embed_task, ctx, store_opts) do
     case check_exact_memory_duplicate(memory.id) do
       {:duplicate, existing, reason} ->
@@ -1053,6 +1133,26 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
         other
     end
   end
+
+  # MCP clients may send the record object as a JSON string.
+  defp decode_record_arg(nil), do: nil
+  defp decode_record_arg(record) when is_map(record), do: record
+
+  defp decode_record_arg(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, map} when is_map(map) -> map
+      _ -> json
+    end
+  end
+
+  defp decode_record_arg(other), do: other
+
+  # Cursor ids key on the subject so every save for a subject hits one row.
+  defp record_id_title("cursor", _title, %{"subject" => subject})
+       when is_binary(subject) and subject != "",
+       do: "cursor " <> subject
+
+  defp record_id_title(_kind, title, _record), do: title
 
   # MCP clients sometimes send JSON-encoded arrays as strings.
   defp coerce_string_list(nil), do: []

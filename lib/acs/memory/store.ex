@@ -181,7 +181,8 @@ defmodule Acs.Memory.Store do
     with %Acs.Memory.Schema{} = schema <-
            Indexer.get_memory(memory_id, org) || {:error, :not_found},
          :ok <- require_ledger_head(schema) do
-      allowed = ~w(title content summary importance tags triggers failure_modes related_memories)a
+      allowed =
+        ~w(title content summary importance tags triggers failure_modes related_memories record)a
 
       patch =
         patch
@@ -194,20 +195,29 @@ defmodule Acs.Memory.Store do
         |> Map.merge(patch)
         |> Acs.Memory.new()
 
-      save(
-        memory,
-        opts
-        |> put_expected_head(schema)
-        |> Keyword.put(:operation, "revise")
-        |> Keyword.put_new(:message, "Revise memory #{memory_id}")
-        |> Keyword.update(
-          :metadata,
-          %{changed_fields: Map.keys(patch)},
-          &Map.put(&1, :changed_fields, Map.keys(patch))
+      with :ok <- validate_record_patch(memory, patch) do
+        save(
+          memory,
+          opts
+          |> put_expected_head(schema)
+          |> Keyword.put(:operation, "revise")
+          |> Keyword.put_new(:message, "Revise memory #{memory_id}")
+          |> Keyword.update(
+            :metadata,
+            %{changed_fields: Map.keys(patch)},
+            &Map.put(&1, :changed_fields, Map.keys(patch))
+          )
         )
-      )
+      end
     end
   end
+
+  # A patched record must still satisfy its kind's record rules (evidence etc.).
+  defp validate_record_patch(memory, %{"record" => _}) do
+    memory |> Acs.Memory.to_yaml_map() |> Acs.Memory.validate()
+  end
+
+  defp validate_record_patch(_memory, _patch), do: :ok
 
   def history(memory_id, org \\ Acs.Org.current()) do
     if Acs.Org.multi_tenant?() and org != Acs.Org.current(),
@@ -256,6 +266,7 @@ defmodule Acs.Memory.Store do
       "triggers" -> :triggers
       "failure_modes" -> :failure_modes
       "related_memories" -> :related_memories
+      "record" -> :record
       _ -> :unsupported
     end
   end

@@ -149,6 +149,24 @@ The importer fails closed when `/vaults/orgs` is missing or empty, when a source
 
 `MCP_TOOLS_PATH` and `EXTERNAL_TOOLS_PATH` remain read-only shared/plugin sources. Tenant tools are ledger records and may define HTTP endpoints only. Shared YAML handlers are disabled unless each module is explicitly listed in the comma-separated `TRUSTED_MCP_HANDLER_MODULES` allowlist.
 
+### Recovering wrongly rejected operational records
+
+Before the `ledger`, `cursor` and `bet` memory kinds existed, the memory auditor rejected change-log and review-progress memories as "not eternal truths". `rejected` is terminal, so recovery goes through an explicit reclassify. It moves matching rejected rows into a record kind with status `proposed`, records the move as a revision, and lets the record verifier check them. Backfilled records cite only their own earlier text, so they wait for a human (`needs_human`) until their author adds real evidence with `update_memory`.
+
+List the matches first and confirm them with the org's owners (`--match` is a case-insensitive substring of the title or scope path):
+
+```bash
+# Local / source checkout
+mix acs.memory.reclassify_records --org acme --match "product ledger" --kind ledger --dry-run
+mix acs.memory.reclassify_records --org acme --match "product ledger" --kind ledger
+
+# Release (runs inside the live node; active slot per ACS_ACTIVE_SLOT / status.sh)
+docker compose -f docker-compose.multitenant.yml exec steward_acs_blue /app/bin/steward_acs rpc \
+  'Acs.Memory.Reclassify.candidates("acme", "product ledger") |> Enum.map(&{&1.id, &1.title}) |> IO.inspect(limit: :infinity)'
+docker compose -f docker-compose.multitenant.yml exec steward_acs_blue /app/bin/steward_acs rpc \
+  'Acs.Memory.Reclassify.run("acme", "product ledger", "ledger", %{type: "system", id: "reclassify"}) |> IO.inspect()'
+```
+
 ### Org registry
 
 `ORGS_FILE=/data/orgs.yaml` (volume). Seed from `priv/orgs.yaml` once if the volume copy is missing:

@@ -4,6 +4,13 @@ defmodule Acs.Observability.AxiomLogExporterTest do
   alias Acs.Observability.AxiomLogBackend
   alias Acs.Observability.AxiomLogExporter
 
+  test "legacy :warn level ships with the same labels as :warning" do
+    event = AxiomLogBackend.to_event(:warn, "pool reset", nil, module: AcsWeb.Plugs.ResolveOrg)
+
+    assert event["level"] == "warning"
+    assert event["severity"] == "WARNING"
+  end
+
   test "normalizes an allowlisted, trace-correlated Logger event" do
     event =
       AxiomLogBackend.to_event(

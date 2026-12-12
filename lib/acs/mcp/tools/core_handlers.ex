@@ -64,6 +64,8 @@ defmodule Acs.MCP.Tools.CoreHandlers do
     end
   end
 
+  def acs_claim_work(args), do: missing_task_args("claim_work", args)
+
   def acs_release_work(%{"agent_id" => agent_id, "task_id" => task_id}) do
     case Acs.release_task(task_id, agent_id) do
       {:ok, task} ->
@@ -84,6 +86,18 @@ defmodule Acs.MCP.Tools.CoreHandlers do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  def acs_release_work(args), do: missing_task_args("release_work", args)
+
+  # A FunctionClauseError here used to surface as a ToolRegistry crash (logged
+  # at error level in Axiom) instead of telling the caller what to send.
+  defp missing_task_args(tool, args) do
+    missing = Enum.reject(["agent_id", "task_id"], &(is_binary(args[&1]) and args[&1] != ""))
+
+    {:error,
+     "#{tool} requires #{Enum.join(missing, " and ")}. " <>
+       "Pass task_id (the task slug from create_work or list_tasks)."}
   end
 
   def acs_close_work(%{"agent_id" => agent_id, "task_id" => task_id} = args) do

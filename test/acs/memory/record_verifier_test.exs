@@ -106,6 +106,19 @@ defmodule Acs.Memory.RecordVerifierTest do
     refute RecordVerifier.pending?(r, @future)
   end
 
+  test "open contests reach the author's guidance packet until resolved" do
+    id = save_ledger([%{"type" => "task", "ref" => closed_task()}])
+    :contested = RecordVerifier.verify_row(row(id), stub("contradicted", ["declined"]))
+
+    packet =
+      Acs.Memory.Guidance.generate("product/ledger", agent_id: "alice@acme.com", mode: :mcp)
+
+    assert [%{id: ^id, conflicts: ["declined"]}] = packet.open_record_contests.records
+
+    other = Acs.Memory.Guidance.generate("product/ledger", agent_id: "bob@acme.com", mode: :mcp)
+    refute Map.has_key?(other, :open_record_contests)
+  end
+
   test "a revised record is checked again; an unchanged one is not" do
     id = save_ledger([%{"type" => "commit", "ref" => "abc123"}])
     assert RecordVerifier.pending?(row(id), @future)

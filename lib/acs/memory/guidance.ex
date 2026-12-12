@@ -266,11 +266,77 @@ defmodule Acs.Memory.Guidance do
         :coding -> build_coding_packet(scope_path, sorted, tool_guidance, tier)
       end
 
-    if Keyword.get(opts, :skip_scope_context, false) do
-      packet
-    else
-      merge_scope_context(packet, scope_path)
+    packet =
+      if Keyword.get(opts, :skip_scope_context, false) do
+        packet
+      else
+        merge_scope_context(packet, scope_path)
+      end
+
+    merge_open_record_contests(packet, agent_id, audience)
+  end
+
+  # Records the verifier contested go back to their author: surface them until a
+  # human decision is recorded with resolve_record_contest.
+  defp merge_open_record_contests(packet, agent_id, :coding)
+       when is_map(packet) and is_binary(agent_id) and agent_id != "" do
+    case open_record_contests(agent_id) do
+      [] ->
+        packet
+
+      contests ->
+        Map.put(packet, :open_record_contests, %{
+          action:
+            "Your records were contradicted by their evidence. Review each with a human, then call resolve_record_contest (amend | uphold | withdraw, decided_by: the human).",
+          records: contests
+        })
     end
+  end
+
+  defp merge_open_record_contests(packet, _agent_id, _audience), do: packet
+
+  @doc "Proposed records authored by `agent_id` with an unresolved verifier contest."
+  def open_record_contests(agent_id, org \\ Acs.Org.current()) do
+    import Ecto.Query
+
+    from(m in Acs.Memory.Schema,
+      where:
+        m.org == ^org and m.kind in ^Acs.Memory.record_kinds() and m.status == "proposed" and
+          like(m.record_json, "%\"contest\"%") and
+          (m.created_by_agent == ^agent_id or like(m.created_by_json, ^"%#{agent_id}%")),
+      limit: 50
+    )
+    |> Acs.Repo.all()
+    |> Enum.flat_map(fn m ->
+      record = Jason.decode!(m.record_json || "{}")
+
+      if Acs.Memory.RecordVerifier.open_contest?(record) and author?(m, agent_id) do
+        contest = record["contest"]
+
+        [
+          %{
+            id: m.id,
+            kind: m.kind,
+            title: m.title,
+            reason: contest["reason"],
+            conflicts: contest["conflicts"],
+            user_task: contest["user_task"]
+          }
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  defp author?(m, agent_id) do
+    by =
+      case Jason.decode(m.created_by_json || "{}") do
+        {:ok, %{} = map} -> map
+        _ -> %{}
+      end
+
+    m.created_by_agent == agent_id or by["id"] == agent_id
   end
 
   @doc """

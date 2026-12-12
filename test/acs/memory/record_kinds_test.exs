@@ -104,7 +104,10 @@ defmodule Acs.Memory.RecordKindsTest do
     end
 
     test "to_yaml_map omits record when nil so existing hashes are unchanged" do
-      refute Map.has_key?(Acs.Memory.to_yaml_map(Acs.Memory.new(%{"kind" => "learning"})), "record")
+      refute Map.has_key?(
+               Acs.Memory.to_yaml_map(Acs.Memory.new(%{"kind" => "learning"})),
+               "record"
+             )
     end
   end
 
@@ -160,7 +163,9 @@ defmodule Acs.Memory.RecordKindsTest do
 
     test "a record kind without evidence fails validation" do
       assert {:error, msg} =
-               MemoryHandlers.save_memory(args("bet", "Bet #{uniq()}", %{"due_at" => "2026-12-10"}))
+               MemoryHandlers.save_memory(
+                 args("bet", "Bet #{uniq()}", %{"due_at" => "2026-12-10"})
+               )
 
       assert msg =~ "evidence"
     end

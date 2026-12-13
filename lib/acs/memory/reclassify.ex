@@ -49,6 +49,10 @@ defmodule Acs.Memory.Reclassify do
     }
   end
 
+  # Revision-ledger source for this backfill; must be one Acs.Memory.Commit accepts.
+  @source "migration"
+  def source, do: @source
+
   @doc "Reclassifies every candidate; returns `{ok_ids, [{id, reason}]}`."
   def run(org, match, kind, actor) when kind in @kinds do
     Acs.Org.with_current(org, fn ->
@@ -58,7 +62,7 @@ defmodule Acs.Memory.Reclassify do
         case Acs.Memory.Store.reclassify(row.id, kind, build_record(row, kind),
                org: org,
                actor: actor,
-               source: "mix",
+               source: @source,
                reason: "reclassify: operational record wrongly rejected by the auditor"
              ) do
           {:ok, _} -> {[row.id | ok], failed}

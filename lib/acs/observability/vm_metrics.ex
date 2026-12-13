@@ -112,7 +112,7 @@ defmodule Acs.Observability.VmMetrics do
       "message" => "vm.jump",
       "event" => "vm.jump",
       "level" => "warning",
-      "severity" => "WARN",
+      "severity" => "WARNING",
       "service" => "steward_acs",
       "module" => "Acs.Observability.VmMetrics",
       "metric" => metric,

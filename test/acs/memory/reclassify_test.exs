@@ -54,4 +54,23 @@ defmodule Acs.Memory.ReclassifyTest do
     assert :needs_human = RecordVerifier.verify_row(row, stub)
     assert Reclassify.candidates(org, "product ledger week #{n}") == []
   end
+
+  test "the backfill and the record verifier write revisions with sources the memory ledger accepts" do
+    for source <- [Reclassify.source(), RecordVerifier.source()] do
+      changeset =
+        Acs.Memory.Commit.changeset(%Acs.Memory.Commit{}, %{
+          id: Ecto.UUID.generate(),
+          organization_id: 1,
+          sequence: 1,
+          actor_type: "system",
+          actor_id: "reclassify",
+          message: "reclassify",
+          source: source,
+          commit_hash: "h",
+          committed_at: DateTime.utc_now()
+        })
+
+      assert changeset.valid?, inspect(changeset.errors)
+    end
+  end
 end

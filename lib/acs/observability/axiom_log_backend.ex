@@ -113,7 +113,7 @@ defmodule Acs.Observability.AxiomLogBackend do
   def to_event(level, message, timestamp, metadata) do
     metadata = Map.new(metadata)
     module = metadata[:module] || mfa_module(metadata[:mfa])
-    level_name = to_string(level)
+    level_name = level_name(level)
 
     fields =
       @metadata_fields
@@ -134,6 +134,12 @@ defmodule Acs.Observability.AxiomLogBackend do
       "module" => format_module(module)
     })
   end
+
+  # Legacy Logger backends still receive `:warn` for `Logger.warning/2`, while
+  # direct Axiom emitters (VmMetrics) write "warning". One label per level keeps
+  # `where level == "warning"` complete in Axiom.
+  defp level_name(:warn), do: "warning"
+  defp level_name(level), do: to_string(level)
 
   defp export(level, group_leader, message, timestamp, metadata) do
     metadata = Map.new(metadata)

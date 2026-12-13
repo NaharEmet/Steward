@@ -44,6 +44,10 @@ defmodule Acs.Memory.RecordVerifier do
   @resolvable_types ~w(task memory spec document)
   @excerpt_chars 4_000
   @contest_due_days 3
+  # Revision-ledger source; must be one Acs.Memory.Commit accepts.
+  @source "auditor"
+  def source, do: @source
+
   @actor %{type: "system", id: "record_verifier"}
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
@@ -291,7 +295,7 @@ defmodule Acs.Memory.RecordVerifier do
                Store.transition(public_id, "approved",
                  org: row.org,
                  actor: @actor,
-                 source: "record_verifier",
+                 source: @source,
                  message: "Record verifier: evidence supports #{public_id}",
                  metadata: %{auditor_flags: flags}
                ) do
@@ -358,7 +362,7 @@ defmodule Acs.Memory.RecordVerifier do
            Store.revise(public_id, %{"record" => Map.put(record, "contest", contest)},
              org: row.org,
              actor: @actor,
-             source: "record_verifier",
+             source: @source,
              message: "Record verifier: evidence contradicts #{public_id}",
              metadata: %{auditor_flags: flags}
            ) do

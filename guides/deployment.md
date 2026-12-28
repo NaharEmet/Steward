@@ -194,6 +194,16 @@ docker compose -f docker-compose.multitenant.yml exec steward_acs_blue \
 
 Keep `SELF_SERVICE_ORGS_ENABLED=false` until imports, owner bootstrap, wildcard DNS/TLS, and Auth0 callback settings are verified. New invitations email when Resend is configured (`RESEND_API_KEY` + `RESEND_FROM_EMAIL`); otherwise they expose a single-use link to the administrator. Only the token hash is stored.
 
+### Retry failed audits
+
+The memory, record, spec and skill auditors stop after 3 failed tries. Once the cause (provider outage, bad API key) is fixed, an org admin can call the `retry_failed_audits` MCP tool for their org. To release every org at once, use `rpc` (not `eval`, which starts a separate node):
+
+```bash
+docker compose -f docker-compose.multitenant.yml exec steward_acs_blue \
+  /app/bin/steward_acs rpc 'IO.inspect(Acs.Memory.AuditRetry.requeue(:all))'
+# Active slot: ACS_ACTIVE_SLOT / status.sh.
+```
+
 ### Axiom observability
 
 Production can export inbound HTTP/Phoenix/Ecto traces and structured application logs to Axiom, plus optional host metrics via an OTel collector sidecar.

@@ -28,6 +28,14 @@ defmodule Acs.Skills.Auditor do
     GenServer.cast(__MODULE__, :trigger)
   end
 
+  @doc """
+  Audits an org's (or `:all`) entries again if they have no stored verdict.
+
+  Failed audits are only remembered in this process, so forgetting them is
+  enough to retry them.
+  """
+  def forget_audited(org), do: GenServer.cast(__MODULE__, {:forget_audited, org})
+
   @doc "Queue a single-skill audit after skill_save (best-effort; no-op if auditor down)."
   def audit_soon(name) when is_binary(name) do
     if Process.whereis(__MODULE__) do
@@ -118,6 +126,13 @@ defmodule Acs.Skills.Auditor do
   def handle_cast(:trigger, state) do
     send(self(), :audit)
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:forget_audited, org}, state) do
+    send(self(), :audit)
+    audited = MapSet.reject(state.audited, &(org == :all or elem(&1, 0) == org))
+    {:noreply, %{state | audited: audited}}
   end
 
   @impl true

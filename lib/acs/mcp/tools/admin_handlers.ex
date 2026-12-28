@@ -129,6 +129,11 @@ defmodule Acs.MCP.Tools.AdminHandlers do
     end
   end
 
+  def retry_failed_audits(args) do
+    org = Map.get(args, "_auth_org_id") || Acs.Org.current()
+    {:ok, %{org: org, memories_requeued: Acs.Memory.AuditRetry.requeue(org)}}
+  end
+
   defp format_datetime(nil), do: nil
   defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
   defp format_datetime(%NaiveDateTime{} = ndt), do: NaiveDateTime.to_iso8601(ndt)

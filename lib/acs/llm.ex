@@ -646,7 +646,15 @@ defmodule Acs.LLM do
   # request.
   # OPENAI_MODEL      — override the model name (e.g., gpt-4o-mini, local-model)
   # OPENROUTER_MODEL  — override the model name
+  # DEEPINFRA_MODEL   — override the model name
   # MIMO_MODEL        — override the model name (registry default mimo-v2.5 was retired upstream)
+  defp provider_overrides("deepinfra", :model) do
+    case System.get_env("DEEPINFRA_MODEL") do
+      model when model in [nil, ""] -> nil
+      model -> String.trim(model)
+    end
+  end
+
   defp provider_overrides("mimo", :model) do
     case System.get_env("MIMO_MODEL") do
       model when model in [nil, ""] -> nil
@@ -681,6 +689,21 @@ defmodule Acs.LLM do
   # is the single config resolution point used by call_provider.
 
   @app_provider_configs %{
+    "deepinfra" => %{
+      id: "deepinfra",
+      name: "DeepInfra",
+      base_url: "https://api.deepinfra.com/v1/openai",
+      default_model: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      auth_type: :bearer,
+      api_key_env: "DEEPINFRA_API_KEY",
+      supports_json_mode: true,
+      supports_system_role: true,
+      rate_limit: nil,
+      rate_window_ms: 60_000,
+      models: ["deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+      suppress_thinking: false,
+      reasoning_effort: :none
+    },
     "tokenrouter" => %{
       id: "tokenrouter",
       name: "TokenRouter",
@@ -738,6 +761,7 @@ defmodule Acs.LLM do
       Application.get_env(:steward_acs, :"#{provider_id}_api_key") ||
         System.get_env(
           case provider_id do
+            "deepinfra" -> "DEEPINFRA_API_KEY"
             "tokenrouter" -> "TOKENROUTER_API_KEY"
             "anthropic" -> "ANTHROPIC_API_KEY"
             _ -> LLMUtils.Provider.env_key(provider_id)

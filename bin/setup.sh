@@ -70,6 +70,7 @@ echo "  3) minimax           — MiniMax"
 echo "  4) mimo              — MIMO"
 echo "  5) openai            — OpenAI (api.openai.com)"
 echo "  6) openai-compatible — Any OpenAI-compatible API (custom URL + model)"
+echo "  7) deepinfra         — DeepInfra (DeepSeek V4.1 Flash)"
 echo ""
 ask "Enter number or name" "1" LLM_CHOICE
 LLM_CHOICE=$(echo "$LLM_CHOICE" | tr '[:upper:]' '[:lower:]')
@@ -112,6 +113,12 @@ case "$LLM_CHOICE" in
     LLM_ENV_VARS="OPENAI_API_KEY=${OPENAI_KEY}
 OPENAI_BASE_URL=${OPENAI_URL}
 OPENAI_MODEL=${OPENAI_MODEL}"
+    LLM_KEY_HELP=""
+    ;;
+  7|deepinfra)
+    LLM="deepinfra"
+    ask_secret "DeepInfra API key" "" DEEPINFRA_KEY
+    LLM_ENV_VARS="DEEPINFRA_API_KEY=${DEEPINFRA_KEY}"
     LLM_KEY_HELP=""
     ;;
   *)

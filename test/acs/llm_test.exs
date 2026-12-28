@@ -122,6 +122,15 @@ defmodule Acs.LLMTest do
                "Map.get(@app_provider_configs, provider_id) || LLMUtils.Providers.get(provider_id)"
     end
 
+    test "defines DeepInfra with its OpenAI-compatible endpoint and model" do
+      source = File.read!(Path.join([__DIR__, "../../lib/acs/llm.ex"]))
+
+      assert source =~ ~s|"deepinfra" => %{|
+      assert source =~ "base_url: \"https://api.deepinfra.com/v1/openai\""
+      assert source =~ "default_model: \"deepseek-ai/DeepSeek-V4.1-Flash-1214\""
+      assert source =~ "DEEPINFRA_API_KEY"
+    end
+
     test "defines TokenRouter with its OpenAI-compatible endpoint and model" do
       source = File.read!(Path.join([__DIR__, "../../lib/acs/llm.ex"]))
 

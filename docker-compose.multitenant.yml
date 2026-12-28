@@ -61,6 +61,8 @@ x-steward-acs: &steward_acs
     # LLM providers (Infisical). Compose --env-file alone does not inject into
     # the container — each key must be listed here for memory/skill auditing.
     ENABLED_LLM_PROVIDERS: "${ENABLED_LLM_PROVIDERS:-}"
+    DEEPINFRA_API_KEY: "${DEEPINFRA_API_KEY:-}"
+    DEEPINFRA_MODEL: "${DEEPINFRA_MODEL:-}"
     NIM_API_KEY: "${NIM_API_KEY:-}"
     NIM_MODEL: "${NIM_MODEL:-}"
     NIM_BASE_URL: "${NIM_BASE_URL:-}"

@@ -26,6 +26,7 @@ defmodule Acs.LLM.RouterTest do
   describe "priority_for/2 default" do
     test "returns the default list when nothing is configured" do
       assert Router.priority_for("default", "intake") == [
+               "deepinfra",
                "mimo",
                "tokenrouter",
                "nim",
@@ -37,16 +38,17 @@ defmodule Acs.LLM.RouterTest do
 
   describe "priority_for/2 code fallback map" do
     test "region map can narrow providers for a region" do
-      assert Router.priority_for("sg", "memory_audit") == ["tokenrouter", "openai"]
-      assert Router.priority_for("us", "memory_audit") == ["openai"]
+      assert Router.priority_for("sg", "memory_audit") == ["deepinfra", "tokenrouter", "openai"]
+      assert Router.priority_for("us", "memory_audit") == ["deepinfra", "openai"]
     end
 
     test "call-type override within a region beats the region default" do
-      assert Router.priority_for("sg", "intake") == ["openai"]
+      assert Router.priority_for("sg", "intake") == ["deepinfra", "openai"]
     end
 
     test "unknown region falls back to default" do
       assert Router.priority_for("xx", "intake") == [
+               "deepinfra",
                "mimo",
                "tokenrouter",
                "nim",
@@ -63,6 +65,7 @@ defmodule Acs.LLM.RouterTest do
       assert Router.priority_for("default", "intake") == ["openai"]
 
       assert Router.priority_for("default", "memory_audit") == [
+               "deepinfra",
                "mimo",
                "tokenrouter",
                "nim",

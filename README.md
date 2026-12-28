@@ -48,7 +48,7 @@ curl http://localhost:4001/mcp/health
 # Open http://localhost:4001 in your browser and continue through Auth0 Universal Login.
 ```
 
-> **Note:** Memory auditing and semantic search need at least one LLM provider API key. Set `TOKENROUTER_API_KEY`, `NIM_API_KEY`, `MINIMAX_API_KEY`, or `OPENAI_API_KEY` in `.env` (or directly in `docker-compose.yml`) to enable them. Without these, you'll see `Audit failed: :no_providers_enabled` in the logs.
+> **Note:** Memory auditing and semantic search need at least one LLM provider API key. Set `DEEPINFRA_API_KEY`, `TOKENROUTER_API_KEY`, `NIM_API_KEY`, `MINIMAX_API_KEY`, or `OPENAI_API_KEY` in `.env` (or directly in `docker-compose.yml`) to enable them. Without these, you'll see `Audit failed: :no_providers_enabled` in the logs.
 
 ### From Source
 
@@ -158,7 +158,9 @@ The file watcher debounces events (1000ms) and excludes `.obsidian/` internal fi
 | `OLLAMA_URL` | No | `http://localhost:11434` | Ollama endpoint for local embeddings |
 | `MEMORY_STORE` | No | `yaml` | Storage format: `yaml` or `obsidian` |
 | `OBSIDIAN_VAULT_PATH` | No | — | Filesystem path to Obsidian vault |
-| `ENABLED_LLM_PROVIDERS` | No | all | Comma-separated whitelist (e.g. `tokenrouter,nim`) |
+| `ENABLED_LLM_PROVIDERS` | No | all | Comma-separated whitelist (e.g. `deepinfra,mimo`) |
+| `DEEPINFRA_API_KEY` | No | — | DeepInfra API key for LLM evaluation; preferred by default |
+| `DEEPINFRA_MODEL` | No | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | DeepInfra model override |
 | `NIM_API_KEY` | No | — | NVIDIA NIM API key for LLM evaluation |
 | `MIMO_MODEL` | No | `mimo-v2.5` (retired upstream; set this) | Mimo model override (e.g. `mimo-v2.6-flash`) |
 | `NIM_MODEL` | No | `meta/llama-3.3-70b-instruct` | NIM model override (e.g. `nvidia/nemotron-3.5-lightning-30b-a3b`) |
@@ -166,7 +168,7 @@ The file watcher debounces events (1000ms) and excludes `.obsidian/` internal fi
 | `TOKENROUTER_API_KEY` | No | — | TokenRouter API key for LLM evaluation |
 | `TOKENROUTER_MODEL` | No | `z-ai/glm-5.3-free` | TokenRouter model override |
 | `MINIMAX_API_KEY` | No | — | MiniMax API key for LLM evaluation |
-| `MIMO_API_KEY` | No | — | Xiaomi Mimo API key for LLM evaluation; preferred by default |
+| `MIMO_API_KEY` | No | — | Xiaomi Mimo API key for LLM evaluation |
 | `OPENAI_API_KEY` | No | — | OpenAI API key for LLM evaluation |
 | `OPENAI_BASE_URL` | No | — | Custom OpenAI-compatible endpoint URL |
 | `OPENAI_MODEL` | No | — | OpenAI model name override |
@@ -195,6 +197,7 @@ Memory auditing and semantic search need an LLM provider. Set at least one of th
 
 | Variable | Provider |
 |---|---|
+| `DEEPINFRA_API_KEY` | DeepInfra (OpenAI-compatible) |
 | `NIM_API_KEY` | NVIDIA NIM |
 | `TOKENROUTER_API_KEY` | TokenRouter (OpenAI-compatible) |
 | `MINIMAX_API_KEY` | MiniMax |
@@ -202,7 +205,7 @@ Memory auditing and semantic search need an LLM provider. Set at least one of th
 | `OPENAI_API_KEY` | OpenAI (also set `OPENAI_BASE_URL` / `OPENAI_MODEL` for custom endpoints) |
 | `ANTHROPIC_API_KEY` | Anthropic Messages API |
 
-You can restrict which providers are used via `ENABLED_LLM_PROVIDERS` (comma-separated, e.g. `mimo,nim`). By default all enabled providers with valid API keys are tried in priority order, with Mimo first. Mimo uses `https://token-plan-sgp.xiaomimimo.com/v1` and defaults to `mimo-v2.5`, which Xiaomi retired on 2026-10-21 — set `MIMO_MODEL` (e.g. `mimo-v2.6-flash`); TokenRouter uses `https://api.tokenrouter.com/v1` and defaults to `z-ai/glm-5.3-free`. Anthropic defaults to `claude-haiku-4-5-20251001`; local `.env` and production Infisical use the same variable names.
+You can restrict which providers are used via `ENABLED_LLM_PROVIDERS` (comma-separated, e.g. `deepinfra,mimo`). By default all enabled providers with valid API keys are tried in priority order, with DeepInfra first. DeepInfra uses `https://api.deepinfra.com/v1/openai` and defaults to `deepseek-ai/DeepSeek-V4.1-Flash-1214`; Mimo uses `https://token-plan-sgp.xiaomimimo.com/v1` and defaults to `mimo-v2.5`, which Xiaomi retired on 2026-10-21 — set `MIMO_MODEL` (e.g. `mimo-v2.6-flash`); TokenRouter uses `https://api.tokenrouter.com/v1` and defaults to `z-ai/glm-5.3-free`. Anthropic defaults to `claude-haiku-4-5-20251001`; local `.env` and production Infisical use the same variable names.
 
 ### MCP Tool Definitions
 

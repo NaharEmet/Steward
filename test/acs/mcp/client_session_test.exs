@@ -162,4 +162,24 @@ defmodule Acs.MCP.ClientSessionTest do
     assert name_2 =~ ~r/^nahar_emet_/
     refute name_1 == name_2
   end
+
+  test "a new session keeps the agent name its caller already had" do
+    session = "sess_resume_#{System.unique_integer([:positive])}"
+    :ok = ClientSession.set_sticky(session, true)
+
+    ClientSession.bind(session, fn ->
+      ClientSession.get_or_assign_qualified_agent_name("Nahar Emet")
+
+      assert ClientSession.resume_qualified_agent_name("Nahar Emet", "nahar_emet_Grace") ==
+               "nahar_emet_Grace"
+
+      assert ClientSession.get_or_assign_qualified_agent_name("Nahar Emet") == "nahar_emet_Grace"
+    end)
+  end
+
+  test "names outside the caller's own prefix cannot be taken" do
+    for name <- ["someone_else_Grace", "Grace", "nahar_emet_Invented", "", nil] do
+      assert ClientSession.resume_qualified_agent_name("Nahar Emet", name) == nil
+    end
+  end
 end

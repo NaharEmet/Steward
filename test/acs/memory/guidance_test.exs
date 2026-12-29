@@ -298,4 +298,55 @@ defmodule Acs.Memory.GuidanceTest do
 
     :ok
   end
+
+  describe "repo isolation" do
+    setup do
+      for repo <- ["acme", "other_app"] do
+        {:ok, _} = Acs.create_task(%{"title" => "work in #{repo}", "repo" => repo}, "repo-agent")
+      end
+
+      :ok
+    end
+
+    test "only knowledge of a different known project is left out" do
+      elsewhere? = Acs.Repos.elsewhere_filter("acme")
+
+      assert elsewhere?.(%{repo: "other_app"})
+      assert elsewhere?.(%{repo: nil, scope_path: "other-app/billing"})
+      assert elsewhere?.(%{repo: nil, scope_paths: ["other_app/x"]})
+      assert elsewhere?.(%{app: "other_app"})
+
+      refute elsewhere?.(%{repo: "acme"})
+      refute elsewhere?.(%{repo: nil, scope_path: "acme/billing"})
+      refute elsewhere?.(%{repo: nil, scope_path: "org/support"})
+      refute elsewhere?.(%{repo: nil, scope_paths: ["other_app/x", "acme/y"]})
+    end
+
+    test "an unknown repo filters nothing" do
+      refute Acs.Repos.elsewhere_filter(nil).(%{repo: "other_app"})
+    end
+
+    test "a task's repo wins over the session's repo" do
+      {:ok, task} = Acs.create_task(%{"title" => "tagged", "repo" => "acme"}, "repo-agent")
+      assert Guidance.for_task(task.id, tier: :claim, repo: "other_app").repo == "acme"
+      assert Guidance.generate("lib/x", repo: "other_app").repo == "other_app"
+    end
+
+    test "the packet drops another project's memories and keeps org-wide ones" do
+      scope = "agent_coordination_system/cache/release"
+      titles = fn repo -> inspect(Guidance.generate(scope, repo: repo)) end
+
+      assert titles.("acme") =~ "Cache Release Ordering"
+
+      {:ok, _} =
+        Acs.create_task(
+          %{"title" => "third", "repo" => "agent_coordination_system"},
+          "repo-agent"
+        )
+
+      refute titles.("acme") =~ "Cache Release Ordering"
+      assert titles.("agent_coordination_system") =~ "Cache Release Ordering"
+      assert titles.(nil) =~ "Cache Release Ordering"
+    end
+  end
 end

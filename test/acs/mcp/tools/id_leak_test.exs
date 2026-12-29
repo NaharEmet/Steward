@@ -26,7 +26,7 @@ defmodule Acs.MCP.Tools.IdLeakTest do
 
     Acs.Org.with_current(org, fn ->
       assert {:ok, %{status: "locked"}} =
-               Acs.lock_file("lib/idleak/file.ex", "lock-agent", task.slug)
+               Acs.lock_file("lib/idleak/file.ex", "lock-agent", task.slug, "steward_acs")
     end)
 
     assert {:ok, locks} =

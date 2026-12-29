@@ -527,6 +527,7 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
               allowed_projects: allowed_projects,
               agent_role: agent_role,
               agent_id: agent_id,
+              repo: args["_auth_repo"],
               authority_sort_order: authority_sort_order,
               authority_level_slug: args["_auth_authority_level"]
             )
@@ -539,6 +540,7 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
               allowed_projects: allowed_projects,
               agent_role: agent_role,
               agent_id: agent_id,
+              repo: args["_auth_repo"],
               authority_sort_order: authority_sort_order
             )
 
@@ -550,6 +552,7 @@ defmodule Acs.MCP.Tools.MemoryHandlers do
               allowed_projects: allowed_projects,
               agent_role: agent_role,
               agent_id: agent_id,
+              repo: args["_auth_repo"],
               authority_sort_order: authority_sort_order
             )
         end

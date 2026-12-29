@@ -237,7 +237,15 @@ defmodule Acs do
     updated
   end
 
-  @doc false
+  # Leases last 10 minutes. File locks are renewed on tool activity, but not
+  # rewritten until they are at least a minute old.
+  @lease_minutes 10
+  @lock_renew_after_seconds 60
+
+  @doc """
+  Renews the agent's current task lease and the file locks it holds under it,
+  so an agent that keeps calling tools does not lose its locks mid-work.
+  """
   def touch_task_lease(agent_id) when is_binary(agent_id) do
     with %{current_task_id: task_id} when is_binary(task_id) <-
            Acs.Acs.get_agent_status(agent_id),
@@ -253,9 +261,29 @@ defmodule Acs do
         {:ok, updated} -> Cache.put_task(updated.id, to_task_map(updated))
         _ -> :ok
       end
+
+      renew_file_locks(task.id, agent_id, now)
     end
 
     :ok
+  end
+
+  defp renew_file_locks(task_id, agent_id, now) do
+    now = DateTime.truncate(now, :second)
+    renewed_until = DateTime.add(now, @lease_minutes, :minute)
+    due_before = DateTime.add(renewed_until, -@lock_renew_after_seconds, :second)
+
+    # An expired lock is left for the sweeper: another agent may be taking it.
+    {_count, locks} =
+      from(l in FileLock,
+        where: l.org == ^Org.current(),
+        where: l.task_id == ^task_id and l.locked_by_agent == ^agent_id,
+        where: l.auto_release_at >= ^now and l.auto_release_at <= ^due_before,
+        select: l
+      )
+      |> Repo.update_all(set: [auto_release_at: renewed_until])
+
+    Enum.each(locks, &Cache.put_file_lock(&1.file_path, to_file_lock_map(&1)))
   end
 
   @doc """
@@ -370,8 +398,11 @@ defmodule Acs do
 
   @doc """
   Locks a file for an agent.
+
+  `opts` carry the caller's guidance access (clearance, teams, projects). When
+  someone holds the file, returns `{:error, {:file_locked, lock}}` with their lock.
   """
-  def lock_file(file_path, agent_id, task_id, repo \\ nil)
+  def lock_file(file_path, agent_id, task_id, repo \\ nil, opts \\ [])
       when is_binary(file_path) and is_binary(agent_id) and is_binary(task_id) do
     task = get_task(task_id)
     task_id = if is_nil(task), do: task_id, else: task.id
@@ -379,30 +410,23 @@ defmodule Acs do
     requested_repo =
       Acs.Repos.normalize(repo) || Acs.Repos.normalize(task && task.repo) || Acs.Repos.repo()
 
-    # Idempotent: already locked by this agent for this file = success
-    case Repo.get_by(FileLock,
-           file_path: file_path,
-           locked_by_agent: agent_id,
-           org: Org.current()
-         ) do
-      %FileLock{task_id: ^task_id} ->
-        {:ok, %{status: "already_locked", file_path: file_path, repo: task && task.repo}}
+    case current_file_lock(file_path) do
+      # Idempotent: already locked by this agent for this task = success
+      %FileLock{locked_by_agent: ^agent_id, task_id: ^task_id} = lock ->
+        renew_file_locks(task_id, agent_id, DateTime.utc_now())
 
-      %FileLock{} ->
-        # Locked by different agent or different task
-        {:error, :file_locked_by_other}
+        {:ok,
+         %{
+           status: "already_locked",
+           file_path: lock.file_path,
+           repo: task && task.repo,
+           message: "You already hold this lock under this task. Go ahead and edit."
+         }}
 
-      _ ->
-        :ok
-    end
-    |> case do
-      {:ok, _} = result ->
-        result
+      %FileLock{} = lock ->
+        {:error, {:file_locked, to_file_lock_map(lock)}}
 
-      {:error, _} = result ->
-        result
-
-      :ok ->
+      nil ->
         cond do
           is_nil(task) ->
             {:error, :task_not_found}
@@ -418,7 +442,7 @@ defmodule Acs do
 
           true ->
             now = DateTime.utc_now()
-            auto_release = DateTime.add(now, 10, :minute)
+            auto_release = DateTime.add(now, @lease_minutes, :minute)
 
             result =
               Repo.transaction(fn ->
@@ -441,12 +465,14 @@ defmodule Acs do
                          "auto_release_at" => auto_release
                        })
                        |> Repo.insert() do
-                  {:ok, updated_task, lock}
+                  {updated_task, lock}
+                else
+                  {:error, reason} -> Repo.rollback(reason)
                 end
               end)
 
             case result do
-              {:ok, {:ok, updated_task, lock}} ->
+              {:ok, {updated_task, lock}} ->
                 Cache.put_task(updated_task.id, to_task_map(updated_task))
                 Cache.put_file_lock(file_path, to_file_lock_map(lock))
 
@@ -460,7 +486,18 @@ defmodule Acs do
                 scope_path = scope_from_file_path(file_path)
 
                 guidance =
-                  if scope_path != "", do: Guidance.generate(scope_path, tier: :claim), else: %{}
+                  if scope_path != "" do
+                    Guidance.generate(
+                      scope_path,
+                      Keyword.merge(opts,
+                        tier: :claim,
+                        agent_id: agent_id,
+                        repo: updated_task.repo
+                      )
+                    )
+                  else
+                    %{}
+                  end
 
                 {:ok,
                  %{
@@ -470,23 +507,38 @@ defmodule Acs do
                    guidance: guidance
                  }}
 
-              {:ok, {:error, changeset}} when is_struct(changeset, Ecto.Changeset) ->
-                errors = inspect(changeset.errors)
+              {:error, %Ecto.Changeset{} = changeset} ->
+                # Another agent may have taken the file since the check above.
+                case current_file_lock(file_path) do
+                  %FileLock{} = lock ->
+                    {:error, {:file_locked, to_file_lock_map(lock)}}
 
-                if String.contains?(errors, "has already been taken") do
-                  {:error, :already_locked}
-                else
-                  {:error, "Lock failed: #{format_changeset_errors(changeset)}"}
+                  nil ->
+                    {:error, "Lock failed: #{format_changeset_errors(changeset)}"}
                 end
-
-              {:ok, {:error, reason}} ->
-                {:error, reason}
 
               {:error, reason} ->
                 {:error, reason}
             end
         end
     end
+  end
+
+  # The live lock on a path, whoever holds it. A lock past its expiry that the
+  # sweeper has not reached yet is dropped so it cannot block anyone.
+  defp current_file_lock(file_path) do
+    org = Org.current()
+    now = DateTime.utc_now()
+
+    {expired, _} =
+      from(l in FileLock,
+        where: l.org == ^org and l.file_path == ^file_path and l.auto_release_at < ^now
+      )
+      |> Repo.delete_all()
+
+    if expired > 0, do: Cache.delete_file_lock(file_path, org)
+
+    Repo.get_by(FileLock, file_path: file_path, org: org)
   end
 
   @doc """
@@ -777,6 +829,7 @@ defmodule Acs do
   defp guidance_abac_opts(opts, agent_id, base) when is_list(opts) and is_list(base) do
     base
     |> Keyword.put(:agent_id, agent_id)
+    |> Keyword.put(:repo, Keyword.get(opts, :repo))
     |> then(fn o ->
       case Keyword.get(opts, :agent_role) do
         role when is_binary(role) and role != "" -> Keyword.put(o, :agent_role, role)

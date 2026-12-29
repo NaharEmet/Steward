@@ -43,4 +43,11 @@ defmodule Acs.ReposTest do
       assert guidance =~ "repo"
     end
   end
+
+  test "the server's own checkout never names the agent's repo" do
+    assert Repos.repo() == nil
+    assert Repos.guidance() =~ "/agents-steward.md"
+    refute Repos.guidance() =~ "working in repo"
+    assert Repos.guidance("acme") =~ "acme"
+  end
 end

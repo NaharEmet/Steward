@@ -404,4 +404,55 @@ defmodule Acs.MCP.ProtocolTest do
       assert name_b == name_a
     end
   end
+
+  describe "agent identity across reconnects" do
+    setup do
+      previous = Application.get_env(:steward_acs, :multi_tenant)
+      Application.put_env(:steward_acs, :multi_tenant, true)
+      on_exit(fn -> Application.put_env(:steward_acs, :multi_tenant, previous) end)
+    end
+
+    defp call_as(session, identity, tool, args) do
+      :ok = Acs.MCP.ClientSession.set_sticky(session, true)
+
+      msg = %{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => tool, "arguments" => args}
+      }
+
+      Acs.MCP.ClientSession.bind(session, fn ->
+        Protocol.handle_message(msg, "collaborator", "org-a", [], nil, nil, identity)
+      end)
+      |> inspect(limit: :infinity, printable_limit: :infinity)
+    end
+
+    test "a reconnected agent keeps its task and locks; others stay out" do
+      path = "lib/reconnect/file.ex"
+      on_exit(fn -> Acs.Acs.Cache.delete_file_lock(path, "org-a") end)
+      id = System.unique_integer([:positive])
+      mine = "zed_Grace"
+
+      call_as("before-#{id}", "zed", "create_work", %{
+        "agent_id" => mine,
+        "title" => "reconnect work #{id}",
+        "claim" => true
+      })
+
+      lock = %{
+        "agent_id" => mine,
+        "task_id" => "reconnect-work-#{id}",
+        "file_path" => path,
+        "repo" => "acme",
+        "repo_confirmed" => true
+      }
+
+      assert call_as("before-#{id}", "zed", "lock_file", lock) =~ "locked"
+      assert call_as("after-#{id}", "zed", "lock_file", lock) =~ "already_locked"
+
+      refused = call_as("other-#{id}", "yan", "lock_file", lock)
+      assert refused =~ "`zed_Grace` holds it"
+    end
+  end
 end

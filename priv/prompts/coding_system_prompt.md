@@ -13,9 +13,9 @@ Your `agent_id` is your identity across all tool calls. It persists across sessi
 
 You work in the repo declared on this line — keep it in sync with this file:
 
-`Repo: steward_acs`
+`Repo: <your-repo-name>`
 
-If `get_started()` returns no repo (or this line is missing), **ask the human to add `Repo: <name>` here** and restart. Never invent a repo name.
+If that line still shows a placeholder, **ask the human for this repository's name and fill it in**. Never invent a repo name.
 
 - **Saves** are tagged `repo: <name>`; retrieval blends your repo first, then org-wide knowledge, then other repos (labeled `repo:`).
 - **Chat** agents are project/domain-scoped; coding agents are repo-scoped.

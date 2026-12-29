@@ -81,6 +81,7 @@ defmodule Acs.MCP.Tools do
     "list_developer_keys" => "acs_core",
     "revoke_developer_key" => "acs_core",
     "create_org" => "acs_core",
+    "retry_failed_audits" => "acs_core",
     "upsert_authority_level" => "acs_core",
     "delete_authority_level" => "acs_core",
     "set_member_authority_level" => "acs_core"
@@ -1322,6 +1323,12 @@ defmodule Acs.MCP.Tools do
           }
         },
         ["name", "slug"]
+      ),
+      tool_def(
+        "retry_failed_audits",
+        "Retry the automatic checks (memories, records, specs, skills) that stopped after 3 failed tries, e.g. once an LLM provider outage or bad API key is fixed. Only releases items parked by failures in your org; items waiting on a human decision are left alone. Admin only.",
+        %{},
+        []
       )
     ]
   end
@@ -1387,7 +1394,8 @@ defmodule Acs.MCP.Tools do
     "generate_developer_key" => &AdminHandlers.generate_key/1,
     "list_developer_keys" => &AdminHandlers.list_keys/1,
     "revoke_developer_key" => &AdminHandlers.revoke_key/1,
-    "create_org" => &AdminHandlers.create_org/1
+    "create_org" => &AdminHandlers.create_org/1,
+    "retry_failed_audits" => &AdminHandlers.retry_failed_audits/1
   }
 
   defp dispatch_map do

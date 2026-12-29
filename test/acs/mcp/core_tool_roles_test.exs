@@ -16,7 +16,8 @@ defmodule Acs.MCP.CoreToolRolesTest do
   end
 
   test "collaborators cannot use admin-only tools" do
-    for tool <- ~w(query read_file read_dir write_file get_logs skill_audit_status) do
+    for tool <-
+          ~w(query read_file read_dir write_file get_logs skill_audit_status retry_failed_audits) do
       refute CoreToolRoles.authorized?(tool, "collaborator")
     end
   end

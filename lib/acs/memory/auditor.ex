@@ -19,6 +19,8 @@ defmodule Acs.Memory.Auditor do
   Provider rate limiters naturally cap actual throughput — the NIM limit of 40 req/min
   is the binding constraint, so higher concurrency just absorbs response time variance.
   Retries failed ones up to 3 times with exponential backoff (2s, 5s, 15s).
+  When every provider is down the memory waits for a later cycle instead, at
+  most 3 times (`Acs.Memory.AuditRetry`), and is then parked.
   """
 
   use GenServer
@@ -26,6 +28,7 @@ defmodule Acs.Memory.Auditor do
   require Logger
 
   alias Acs.LLM
+  alias Acs.Memory.AuditRetry
   alias Acs.Memory.Indexer
   alias Acs.Memory.Schema
   alias Acs.Observability.Events
@@ -266,6 +269,9 @@ defmodule Acs.Memory.Auditor do
       is_binary(Map.get(flags, "flagged_reason")) ->
         :flagged
 
+      AuditRetry.blocked?(flags) ->
+        :retry_backoff
+
       true ->
         nil
     end
@@ -279,13 +285,10 @@ defmodule Acs.Memory.Auditor do
 
   # Retry wrapper with exponential backoff
   defp with_retries(memory_id, _memory, 0, _delays) do
-    Logger.warning("[Acs.Memory.Auditor] Max retries exceeded for memory #{memory_id}")
-    increment_audit_error(memory_id, "Max retries exceeded")
+    note_failure(memory_id, "Max retries exceeded", &AuditRetry.give_up/2)
     :max_retries_exceeded
   end
 
-  # When retries are exhausted AND providers are truly unavailable (not just temporarily failing),
-  # mark the memory for human_review so it doesn't keep being retried
   defp with_retries(memory_id, memory, retries_left, [delay | rest_delays]) do
     case audit_single_memory(memory) do
       :ok ->
@@ -294,20 +297,12 @@ defmodule Acs.Memory.Auditor do
       {:error, reason} ->
         case classify_provider_failure(reason) do
           :permanent ->
-            Logger.warning(
-              "[Acs.Memory.Auditor] LLM providers unavailable for #{memory_id}, marking for human review"
-            )
-
-            mark_for_human_review_after_max_retries(memory_id, inspect(reason))
+            note_failure(memory_id, reason, &AuditRetry.give_up/2)
             :ok
 
           :transient_exhausted ->
-            # All providers already failed this attempt — don't sleep×N. Leave proposed
-            # for the next audit cycle once mimo/nim recovers. Record the deferral so a
-            # long provider outage becomes visible; escalate to human_review after
-            # @max_deferrals failed cycles instead of sticking silently forever.
-            record_deferral(memory_id, inspect(reason))
-
+            # All providers already failed this attempt — don't sleep×N here.
+            note_failure(memory_id, reason, &AuditRetry.record_failure/2)
             :ok
 
           :retryable ->
@@ -328,47 +323,27 @@ defmodule Acs.Memory.Auditor do
   defp classify_provider_failure({:all_providers_failed, _errors}), do: :transient_exhausted
   defp classify_provider_failure(_), do: :retryable
 
-  # Mark memory for human review after max retries when providers are truly unavailable
-  defp mark_for_human_review_after_max_retries(memory_id, reason) do
-    import Ecto.Query
-    alias Acs.Memory.Schema
-    alias Acs.Repo
-
+  # Direct DB write: nothing about the memory itself changed.
+  defp note_failure(memory_id, reason, update) do
     case Repo.get(Schema, memory_id) do
       nil ->
         Logger.error("[Acs.Memory.Auditor] Memory not found: #{memory_id}")
 
       memory ->
-        existing_flags = decode_auditor_flags(memory.auditor_flags)
+        flags = memory.auditor_flags |> decode_auditor_flags() |> update.(reason)
+        AuditRetry.write(memory_id, flags)
 
-        merged_flags =
-          existing_flags
-          |> Map.merge(%{
-            "audit_error_count" => Map.get(existing_flags, "audit_error_count", 0) + 1,
-            "last_audit_error" => "Providers unavailable: #{reason}",
-            "last_audit_error_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
-            "needs_human_review" => true,
-            "human_review_reason" => "LLM providers unavailable after max retries"
-          })
-
-        flags_json = Jason.encode!(merged_flags)
-
-        Repo.update_all(
-          from(m in Schema, where: m.id == ^memory_id),
-          set: [
-            auditor_flags: flags_json,
-            updated_at: DateTime.utc_now() |> DateTime.truncate(:second)
-          ]
-        )
-
-        Logger.info(
-          "[Acs.Memory.Auditor] Memory #{memory_id} marked for human review (providers unavailable)"
+        Logger.warning(
+          "[Acs.Memory.Auditor] #{memory_id}: audit failed (#{flags["audit_attempts"]}/#{AuditRetry.max_attempts()})" <>
+            if(flags["audit_gave_up"], do: ", giving up", else: "") <> ": #{inspect(reason)}"
         )
     end
+
+    :ok
   rescue
     e ->
       Logger.error(
-        "[Acs.Memory.Auditor] Failed to mark memory #{memory_id} for human review: #{inspect(e)}"
+        "[Acs.Memory.Auditor] Failed to record audit failure for #{memory_id}: #{inspect(e)}"
       )
   end
 
@@ -396,6 +371,11 @@ defmodule Acs.Memory.Auditor do
             {:error, reason}
         end
     end
+  rescue
+    # A raise here would take the whole cycle down, every cycle.
+    e -> {:error, e}
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp audit_max_concurrency do
@@ -867,66 +847,6 @@ defmodule Acs.Memory.Auditor do
       end
     else
       :ok
-    end
-  end
-
-  @max_deferrals 50
-
-  # Records a transient all-providers-failed deferral on the memory. Stays proposed so
-  # the next cycle retries, but after @max_deferrals consecutive deferrals (~a long
-  # provider outage) it moves to human_review instead of sticking invisibly forever.
-  defp record_deferral(memory_id, reason) do
-    import Ecto.Query
-    alias Acs.Memory.Schema
-    alias Acs.Repo
-
-    case Repo.get(Schema, memory_id) do
-      nil ->
-        {:error, "Memory not found"}
-
-      memory ->
-        existing_flags = decode_auditor_flags(memory.auditor_flags)
-        defer_count = Map.get(existing_flags, "audit_defer_count", 0) + 1
-
-        updated_flags =
-          existing_flags
-          |> Map.merge(%{
-            "audit_defer_count" => defer_count,
-            "last_defer_reason" => reason,
-            "last_defer_at" => DateTime.utc_now() |> DateTime.to_iso8601()
-          })
-
-        flags_json = Jason.encode!(updated_flags)
-
-        if defer_count >= @max_deferrals do
-          Logger.warning(
-            "[Acs.Memory.Auditor] Memory #{memory_id} deferred #{defer_count} cycles (providers down); escalating to human_review"
-          )
-
-          updated_flags =
-            Map.merge(updated_flags, %{
-              "needs_human_review" => true,
-              "flagged_reason" =>
-                "Deferred #{@max_deferrals}+ audit cycles: LLM providers unavailable (#{reason})"
-            })
-
-          public_id = Indexer.public_id(memory.id, memory.org)
-
-          Acs.Memory.Store.transition(public_id, "human_review",
-            org: memory.org,
-            auditor_flags: updated_flags
-          )
-        else
-          Repo.update_all(
-            from(m in Schema, where: m.id == ^memory_id),
-            set: [
-              auditor_flags: flags_json,
-              updated_at: DateTime.utc_now() |> DateTime.truncate(:second)
-            ]
-          )
-        end
-
-        :ok
     end
   end
 

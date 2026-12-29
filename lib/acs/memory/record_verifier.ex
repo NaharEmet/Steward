@@ -21,7 +21,8 @@ defmodule Acs.Memory.RecordVerifier do
   The verdict lives in `auditor_flags` with a `record_hash` of the title,
   content and record (minus `contest`). A row is checked again only when that
   hash changes, so a revised record is re-verified and an unchanged one is not.
-  Rows with an open contest wait until it is resolved.
+  Rows with an open contest wait until it is resolved. A check that fails (LLM
+  or save error) is retried under `Acs.Memory.AuditRetry`, then parked.
   """
 
   use GenServer
@@ -30,6 +31,7 @@ defmodule Acs.Memory.RecordVerifier do
   import Ecto.Query
 
   alias Acs.LLM
+  alias Acs.Memory.AuditRetry
   alias Acs.Memory.Indexer
   alias Acs.Memory.Schema
   alias Acs.Memory.Store
@@ -133,13 +135,15 @@ defmodule Acs.Memory.RecordVerifier do
   def pending?(row, threshold \\ DateTime.utc_now()) do
     record = decode(row.record_json)
     flags = decode(row.auditor_flags)
+    hash = if is_map(record), do: record_hash(row, record)
 
     cond do
       not is_map(record) -> false
       open_contest?(record) -> false
       # Approved bets come back only to check a settlement.
       row.status == "approved" and not is_map(record["settlement"]) -> false
-      Map.get(flags, "record_hash") == record_hash(row, record) -> false
+      Map.get(flags, "record_hash") == hash -> false
+      AuditRetry.blocked?(flags, hash) -> false
       is_nil(row.created_at) -> true
       true -> DateTime.compare(to_datetime(row.created_at), threshold) == :lt
     end
@@ -152,6 +156,17 @@ defmodule Acs.Memory.RecordVerifier do
   is a seam for tests.
   """
   def verify_row(%Schema{} = row, check \\ &LLM.verify_record/3) do
+    case check_row(row, check) do
+      {:error, reason} = error ->
+        note_failure(row, reason)
+        error
+
+      outcome ->
+        outcome
+    end
+  end
+
+  defp check_row(row, check) do
     record = decode(row.record_json)
     public_id = Indexer.public_id(row.id, row.org)
 
@@ -176,14 +191,31 @@ defmodule Acs.Memory.RecordVerifier do
           apply_outcome(row, public_id, record, evidence, verdict)
 
         {:error, reason} ->
-          Logger.warning("[RecordVerifier] #{public_id}: LLM error #{inspect(reason)}")
           {:error, reason}
       end
     end)
   rescue
-    e ->
-      Logger.error("[RecordVerifier] #{row.id}: #{Exception.message(e)}")
-      {:error, e}
+    e -> {:error, e}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  # Without this the row stays pending and is paid for again every cycle.
+  defp note_failure(row, reason) do
+    flags =
+      from(m in Schema, where: m.id == ^row.id, select: m.auditor_flags)
+      |> Repo.one()
+      |> decode()
+      |> AuditRetry.record_failure(reason, record_hash(row, decode(row.record_json)))
+
+    AuditRetry.write(row.id, flags)
+
+    Logger.warning(
+      "[RecordVerifier] #{row.id}: try #{flags["audit_attempts"]}/#{AuditRetry.max_attempts()} failed" <>
+        if(flags["audit_gave_up"], do: ", giving up", else: "") <> ": #{inspect(reason)}"
+    )
+  rescue
+    e -> Logger.error("[RecordVerifier] #{row.id}: #{Exception.message(e)}")
   end
 
   # ── Evidence ───────────────────────────────────────────────────────────
@@ -274,6 +306,7 @@ defmodule Acs.Memory.RecordVerifier do
     flags =
       row.auditor_flags
       |> decode()
+      |> AuditRetry.clear()
       |> Map.merge(%{
         "record_verdict" => llm_verdict,
         "record_reasoning" => verdict["reasoning"],
@@ -371,17 +404,7 @@ defmodule Acs.Memory.RecordVerifier do
     end
   end
 
-  defp write_flags(storage_id, flags) do
-    from(m in Schema, where: m.id == ^storage_id)
-    |> Repo.update_all(
-      set: [
-        auditor_flags: Jason.encode!(flags),
-        updated_at: DateTime.utc_now() |> DateTime.truncate(:second)
-      ]
-    )
-
-    :ok
-  end
+  defp write_flags(storage_id, flags), do: AuditRetry.write(storage_id, flags)
 
   # ── Helpers ────────────────────────────────────────────────────────────
 

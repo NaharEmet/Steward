@@ -38,6 +38,7 @@ defmodule Acs.MCP.CoreToolRoles do
     specs_approve
     specs_reject
     skill_audit_status
+    retry_failed_audits
   )
 
   @admin_collaborator ~w(

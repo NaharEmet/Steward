@@ -136,6 +136,7 @@ defmodule Acs.Memory.Store do
         remaining =
           row.auditor_flags
           |> decode_auditor_flags()
+          |> Acs.Memory.AuditRetry.clear()
           |> Map.drop(@review_state_keys)
 
         flags_json = if map_size(remaining) == 0, do: nil, else: Jason.encode!(remaining)

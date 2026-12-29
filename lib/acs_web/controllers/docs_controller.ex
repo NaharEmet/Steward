@@ -27,6 +27,12 @@ defmodule AcsWeb.DocsController do
     "technical" => {"Architecture", File.read!(Path.expand("../../../README.md", __DIR__))}
   }
 
+  @doc "The default `AGENTS_STEWARD.md` as plain text, with `?repo=` filled in."
+  def agents_file(conn, params) do
+    repo = if is_binary(params["repo"]), do: params["repo"]
+    text(conn, AcsWeb.McpUrls.agents_file(repo))
+  end
+
   def show(conn, %{"page" => page}) when is_map_key(@documents, page) do
     {title, markdown} = @documents[page]
 

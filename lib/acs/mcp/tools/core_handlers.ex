@@ -45,6 +45,7 @@ defmodule Acs.MCP.Tools.CoreHandlers do
             Acs.Memory.Guidance.generate(
               scope_path,
               Keyword.merge([tier: :claim, mode: mode], abac)
+              |> Keyword.put(:repo, task.repo || args["_auth_repo"])
             )
           else
             guidance
@@ -320,9 +321,16 @@ defmodule Acs.MCP.Tools.CoreHandlers do
 
     lock_result =
       cond do
-        is_nil(repo) and is_nil(task_repo) -> {:error, :repo_context_required}
-        is_nil(task_repo) and not repo_confirmed -> {:error, :repo_confirmation_required}
-        true -> Acs.lock_file(file_path, agent_id, task_id, repo || task_repo)
+        is_nil(repo) and is_nil(task_repo) ->
+          {:error, :repo_context_required}
+
+        is_nil(task_repo) and not repo_confirmed ->
+          {:error, :repo_confirmation_required}
+
+        true ->
+          mode = Acs.MCP.Audience.to_guidance_mode(Acs.MCP.Audience.from_args(args))
+          opts = claim_guidance_opts(args, mode)
+          Acs.lock_file(file_path, agent_id, task_id, repo || task_repo, opts)
       end
 
     case lock_result do
@@ -345,7 +353,7 @@ defmodule Acs.MCP.Tools.CoreHandlers do
         ## File Locking Protocol
 
         - **AFTER editing**: `acs_unlock_file(agent_id, file_path: "#{file_path}")` when done
-        - **10-minute auto-release** if agent goes silent
+        - **10-minute auto-release** if you go silent; any Steward tool call renews your locks
         - Call `acs_get_locked_files()` to see all locked files
         """
 
@@ -356,9 +364,8 @@ defmodule Acs.MCP.Tools.CoreHandlers do
 
         {:ok, Map.put(result, :guidance, final_guidance)}
 
-      {:error, :file_locked_by_other} ->
-        {:error,
-         "File already locked by another agent. Wait and retry, or use `get_locked_files()` to check current locks."}
+      {:error, {:file_locked, lock}} ->
+        {:error, file_locked_message(lock, agent_id)}
 
       {:error, :task_not_locked_by_agent} ->
         {:error,
@@ -370,17 +377,18 @@ defmodule Acs.MCP.Tools.CoreHandlers do
 
       {:error, :repo_context_required} ->
         {:error,
-         "Repository context is required on the first lock. Pass `repo` (the repository name) with this lock_file call."}
+         "Repository context is required on the first lock. Pass `repo` (the `Repo:` name from your checkout's AGENTS_STEWARD.md) and `repo_confirmed: true` with this lock_file call. " <>
+           Acs.Repos.setup_offer()}
 
       {:error, :repo_confirmation_required} ->
         {:error,
-         "Confirm the repository before the first lock. Verify the local checkout with `git rev-parse --show-toplevel`, read its AGENTS_STEWARD.md Repo: declaration, then pass `repo` and `repo_confirmed: true`."}
+         "Confirm the repository before the first lock. Verify the local checkout with `git rev-parse --show-toplevel`, read its AGENTS_STEWARD.md Repo: declaration, then pass `repo` and `repo_confirmed: true`. " <>
+           Acs.Repos.setup_offer(repo)}
 
       {:error, :repo_mismatch} ->
-        {:error, "Repository does not match the task's established repository scope."}
-
-      {:error, :already_locked} ->
-        {:ok, %{status: "already_locked", message: "File already locked"}}
+        {:error,
+         "This task belongs to repo `#{task_repo}`, but the lock asked for `#{repo}`. " <>
+           "Create a separate task for work in `#{repo}`."}
 
       {:error, reason} when is_atom(reason) ->
         {:error, Atom.to_string(reason)}
@@ -390,9 +398,33 @@ defmodule Acs.MCP.Tools.CoreHandlers do
     end
   end
 
-  def acs_lock_file(%{"agent_id" => agent_id, "task_id" => task_id, "filePath" => file_path}) do
-    acs_lock_file(%{"agent_id" => agent_id, "task_id" => task_id, "file_path" => file_path})
+  def acs_lock_file(%{"agent_id" => _, "task_id" => _, "filePath" => file_path} = args) do
+    args |> Map.delete("filePath") |> Map.put("file_path", file_path) |> acs_lock_file()
   end
+
+  defp file_locked_message(lock, agent_id) do
+    task = Acs.Acs.get_task(lock.task_id)
+    task_name = (task && (task.slug || task.title)) || "an unknown task"
+
+    if lock.locked_by_agent == agent_id do
+      "`#{lock.file_path}` was not locked: your agent name (`#{agent_id}`) already holds it under " <>
+        "task `#{task_name}`. Keep working under that task, or call unlock_file on it first. " <>
+        "If that task is not yours, another session is sharing your agent name, so do not unlock it."
+    else
+      repo = if task && task.repo, do: " in repo `#{task.repo}`", else: ""
+
+      "`#{lock.file_path}` was not locked: `#{lock.locked_by_agent}` holds it for task " <>
+        "`#{task_name}`#{repo}, #{lock_expiry(lock.auto_release_at)}. Do not edit it. " <>
+        "Work on something else and retry, or coordinate with that agent."
+    end
+  end
+
+  defp lock_expiry(%DateTime{} = expires_at) do
+    minutes = expires_at |> DateTime.diff(DateTime.utc_now(), :second) |> max(0) |> div(60)
+    "which frees up in about #{minutes + 1} min unless they are still active"
+  end
+
+  defp lock_expiry(_), do: "with no expiry"
 
   def acs_unlock_file(%{"agent_id" => agent_id, "task_id" => task_id}) when is_binary(task_id) do
     Acs.unlock_files_for_task(task_id, agent_id)
@@ -426,14 +458,15 @@ defmodule Acs.MCP.Tools.CoreHandlers do
     raw_agent = agent_name_from_args(args)
     agent_name = if is_binary(raw_agent), do: raw_agent, else: resolve_coding_agent_name(you)
     identity = coding_identity_guidance(you, agent_name)
+    repo = args["_auth_repo"] || Acs.Repos.repo()
 
     %{
       audience: :coding,
       connected_user: you,
       authenticated_as: you,
       your_agent_id: agent_name,
-      repo: Acs.Repos.repo(),
-      repo_guidance: Acs.Repos.guidance(),
+      repo: repo,
+      repo_guidance: Acs.Repos.guidance(repo),
       general:
         "ACS coordinates agent work. First identify the local checkout with `git rev-parse --show-toplevel`, read its `AGENTS_STEWARD.md` Repo: declaration, and confirm with the human or coordinating agent that it is the intended repository. Create and claim a task, then make the first lock_file call with that repo and `repo_confirmed: true`; the first successful lock establishes task/session scope and later repo mismatches fail. Edit, save learnings (skills / documents / specs / memories), then release. Scopes may be code paths or business domains (org/domain/topic). Every response includes `_next` with suggested next tools.",
       get_started: coding_get_started_steps(you, agent_name),
@@ -1012,6 +1045,7 @@ defmodule Acs.MCP.Tools.CoreHandlers do
   defp claim_guidance_opts(args, mode) when is_map(args) do
     [
       mode: mode,
+      repo: args["_auth_repo"],
       agent_role: args["_auth_role"],
       authority_sort_order: args["_auth_authority_sort_order"],
       authority_level_slug: args["_auth_authority_level"],

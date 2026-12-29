@@ -393,7 +393,11 @@ defmodule Acs.MCP.Protocol do
           nil
 
         coding_qualified_name? ->
-          Acs.MCP.ClientSession.get_or_assign_qualified_agent_name(agent_identity) ||
+          Acs.MCP.ClientSession.resume_qualified_agent_name(
+            agent_identity,
+            own_agent_id(name, requested_arguments)
+          ) ||
+            Acs.MCP.ClientSession.get_or_assign_qualified_agent_name(agent_identity) ||
             agent_identity
 
         usable_agent_identity?(agent_identity) ->
@@ -588,12 +592,17 @@ defmodule Acs.MCP.Protocol do
             agent_identity
 
         base <>
-          " Connected as \"#{agent_identity}\" (acs_dev_ developer_name or OAuth display name). Your agent name this session: \"#{agent_name}\" (user_name + pool) — pass it as agent_id on task tools. get_started returns connected_user — use that human name when asking for this person's memories."
+          " Connected as \"#{agent_identity}\" (acs_dev_ developer_name or OAuth display name). Your agent name this session: \"#{agent_name}\" (user_name + pool) — pass it as agent_id on task tools. If you already had a \"#{agent_identity}\" agent name before a reconnect, keep passing that one instead. get_started returns connected_user — use that human name when asking for this person's memories."
 
       true ->
         base
     end
   end
+
+  # Here `agent_id` names an assignee, not the caller.
+  defp own_agent_id("create_task_from_error_trace", _args), do: nil
+  defp own_agent_id(_tool, %{"agent_id" => agent_id}), do: agent_id
+  defp own_agent_id(_tool, _args), do: nil
 
   # Placeholder ACS_DEVELOPER_NAME / missing identity must not block the pool.
   defp usable_agent_identity?(id) when is_binary(id) do

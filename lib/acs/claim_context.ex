@@ -26,63 +26,71 @@ defmodule Acs.ClaimContext do
 
   @doc """
   Returns `%{relevant_skills: [...], relevant_specs: [...]}` for a task map or struct.
+
+  With `repo:`, skills and specs that belong to a different project are left out.
   """
-  def for_task(task) do
+  def for_task(task, opts \\ []) do
+    elsewhere? = Acs.Repos.elsewhere_filter(opts[:repo])
     task_map = if is_struct(task), do: Map.from_struct(task), else: task
     query = build_query(task_map)
     file_paths = task_map[:file_paths] || task_map["file_paths"] || []
     scope_path = scope_from_file_paths(file_paths)
 
     %{
-      relevant_skills: merge_skills(relevant_skills(query), skills_for_scope(scope_path)),
-      relevant_specs: relevant_specs(query, file_paths)
+      relevant_skills:
+        merge_skills(
+          relevant_skills(query, elsewhere?),
+          skills_for_scope(scope_path, elsewhere?)
+        ),
+      relevant_specs: relevant_specs(query, file_paths, elsewhere?)
     }
   end
 
   @doc """
   Returns skills and specs relevant to a scope path (e.g. from generate_guidance_packet).
   """
-  def for_scope(scope_path) when is_binary(scope_path) do
+  def for_scope(scope_path, opts \\ [])
+
+  def for_scope(scope_path, opts) when is_binary(scope_path) do
     scope = String.trim(scope_path)
+    elsewhere? = Acs.Repos.elsewhere_filter(opts[:repo])
 
     if scope == "" do
       %{relevant_skills: [], relevant_specs: []}
     else
       %{
-        relevant_skills: skills_for_scope(scope),
-        relevant_specs: specs_for_scope(scope)
+        relevant_skills: skills_for_scope(scope, elsewhere?),
+        relevant_specs: specs_for_scope(scope, elsewhere?)
       }
     end
   end
 
-  def for_scope(_), do: %{relevant_skills: [], relevant_specs: []}
+  def for_scope(_, _), do: %{relevant_skills: [], relevant_specs: []}
 
-  @doc "Skills scoped to this path (prefix match on skill scope_paths)."
-  def skills_for_scope(scope_path) when is_binary(scope_path) do
+  # Skills scoped to this path (prefix match on skill scope_paths).
+  defp skills_for_scope(scope_path, elsewhere?) do
     scope = String.trim(scope_path)
 
     if scope == "" do
       []
     else
       Store.list_skills_by_scope(scope)
+      |> Enum.reject(elsewhere?)
       |> Enum.take(@max_skills)
       |> Enum.map(&skill_summary/1)
     end
   end
 
-  def skills_for_scope(_), do: []
+  defp specs_for_scope(scope, elsewhere?) do
+    case Search.search(scope, limit: @max_specs * 3, mode: "keyword") do
+      {:ok, entries} ->
+        entries
+        |> Enum.reject(elsewhere?)
+        |> Enum.take(@max_specs)
+        |> Enum.map(&spec_summary/1)
 
-  defp specs_for_scope(scope_path) when is_binary(scope_path) do
-    scope = String.trim(scope_path)
-    if scope == "", do: [], else: do_specs_for_scope(scope)
-  end
-
-  defp specs_for_scope(_), do: []
-
-  defp do_specs_for_scope(scope) do
-    case Search.search(scope, limit: @max_specs, mode: "keyword") do
-      {:ok, entries} -> Enum.map(entries, &spec_summary/1)
-      _ -> []
+      _ ->
+        []
     end
   end
 
@@ -115,15 +123,16 @@ defmodule Acs.ClaimContext do
     |> String.trim()
   end
 
-  defp relevant_skills(""), do: []
+  defp relevant_skills("", _elsewhere?), do: []
 
-  defp relevant_skills(query) do
+  defp relevant_skills(query, elsewhere?) do
     tokens = meaningful_tokens(query)
 
     if tokens == [] do
       []
     else
       Store.all_skills()
+      |> Enum.reject(elsewhere?)
       |> Enum.map(fn skill -> {skill, skill_token_score(skill, tokens)} end)
       |> Enum.filter(fn {_skill, score} -> score >= @min_skill_score end)
       |> Enum.sort_by(fn {_skill, score} -> score end, :desc)
@@ -165,7 +174,7 @@ defmodule Acs.ClaimContext do
     }
   end
 
-  defp relevant_specs(query, file_paths) do
+  defp relevant_specs(query, file_paths, elsewhere?) do
     from_paths = specs_from_file_paths(file_paths)
     tokens = meaningful_tokens(query)
 
@@ -177,6 +186,7 @@ defmodule Acs.ClaimContext do
           {:ok, entries} ->
             entries
             |> Enum.filter(&spec_token_hit?(&1, tokens))
+            |> Enum.reject(elsewhere?)
             |> Enum.take(@max_specs)
 
           _ ->

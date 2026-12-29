@@ -86,11 +86,11 @@ defmodule Acs.MCP.Plugs.Strategies.Default do
   end
 
   # Shared MCP_API_KEY / localhost — typically the installer's key. Override with
-  # :mcp_authority_level (e.g. "standard") to match a human member's clearance.
+  # :mcp_authority_level (e.g. "high") to elevate clearance above standard.
   defp shared_key_authority_level do
     case Application.get_env(:steward_acs, :mcp_authority_level) do
       slug when is_binary(slug) and slug != "" -> slug
-      _ -> "high"
+      _ -> "standard"
     end
   end
 

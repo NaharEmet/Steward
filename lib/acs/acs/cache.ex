@@ -44,6 +44,9 @@ defmodule Acs.Acs.Cache do
     "Chris",
     "Diana"
   ]
+
+  @doc "The pool of names handed out to agents."
+  def agent_names, do: @agent_names
   @next_agent_table :acs_next_agent
   @agent_index_file "priv/acs_next_agent.txt"
   @time_offset_file "priv/acs_time_offset.txt"

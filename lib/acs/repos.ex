@@ -3,11 +3,10 @@ defmodule Acs.Repos do
   Repo identity for multi-repo org knowledge.
 
   A `repo` is a project / repository name (e.g. `steward_acs`, `acme-web`).
-  It is a **declared name**, not inferred from scope paths. Coding agents
-  declare their working repo once, on install, in the coding system prompt
-  (`Repo: <name>` in `AGENTS_STEWARD.md`), or via the `:coding_repo`
-  application env / `ACS_CODING_REPO` env var. `get_started` surfaces the
-  resolved repo (or asks the user to add it when missing).
+  It is a **declared name**, not inferred from scope paths. Agents read it from
+  the `Repo: <name>` line in their own checkout's `AGENTS_STEWARD.md` and pass it
+  on the first `lock_file`; the task and session carry it from there. A server
+  used for a single repo can set `:coding_repo` / `ACS_CODING_REPO` as a fallback.
 
   Rules:
   - `nil` repo = org-wide knowledge (not scoped to any repo).
@@ -15,28 +14,6 @@ defmodule Acs.Repos do
   - Retrieval blends current-repo results first, org-wide second, other
     repos last (labeled `repo:` when from a different repo).
   """
-
-  @doc """
-  Repo declared in the coding system prompt, if any.
-
-  Same resolution as `AcsWeb.McpUrls.coding_system_prompt/0`: prefers
-  repo-root `AGENTS_STEWARD.md`, falls back to
-  `priv/prompts/coding_system_prompt.md`. Looks for a `Repo:` line.
-  """
-  @spec repo_from_prompt() :: String.t() | nil
-  def repo_from_prompt do
-    prompt =
-      [
-        Path.join(File.cwd!(), "AGENTS_STEWARD.md"),
-        Path.join(:code.priv_dir(:steward_acs), "prompts/coding_system_prompt.md")
-      ]
-      |> Enum.find_value(&read_prompt/1)
-
-    case prompt do
-      content when is_binary(content) -> extract_repo(content)
-      _ -> nil
-    end
-  end
 
   @doc """
   Repo from configuration (`:steward_acs, :coding_repo` or `ACS_CODING_REPO`).
@@ -51,38 +28,100 @@ defmodule Acs.Repos do
   end
 
   @doc """
-  Effective repo for the current session: prompt declaration wins, then
-  config. Returns `nil` when neither is set (org-wide).
+  Fallback repo when neither the task nor the session names one: the server's
+  explicit configuration, else `nil` (unknown). The server's own checkout is
+  never consulted, because it says nothing about where the agent is working.
   """
   @spec repo() :: String.t() | nil
-  def repo do
-    repo_from_prompt() || configured_repo()
+  def repo, do: configured_repo()
+
+  @doc "Human-readable guidance about the agent's repo for the start call."
+  @spec guidance(String.t() | nil) :: String.t()
+  def guidance(repo \\ repo())
+
+  def guidance(nil) do
+    """
+    Steward does not know which repo you are in yet. Read the `Repo: <name>` line in your
+    checkout's AGENTS_STEWARD.md and pass it on your first lock_file call. Until then,
+    knowledge you save is org-wide (repo: nil) and search covers every repo.
+    """
+    |> Kernel.<>(setup_offer())
+    |> String.trim()
+  end
+
+  def guidance(name) do
+    "You are working in repo `#{name}`. Knowledge you save is tagged `repo: #{name}`. " <>
+      "Search surfaces your repo first, org-wide knowledge second, and other repos " <>
+      "last (labeled `repo:` when from a different repo)."
   end
 
   @doc """
-  Human-readable guidance about the repo for the start call.
-
-  When a repo is declared, explains how saves get tagged. When missing,
-  tells the agent to ask the user to add it to `AGENTS_STEWARD.md`.
+  What an agent should do when its checkout has no `AGENTS_STEWARD.md`: offer
+  the default file and let the human choose who adds it.
   """
-  @spec guidance() :: String.t()
-  def guidance do
-    case repo() do
-      nil ->
-        """
-        No repo declared for this session yet. Ask the human to add a `Repo: <name>`
-        line (e.g. `Repo: steward_acs`) to the coding system prompt / AGENTS_STEWARD.md
-        in this repo (or set ACS_CODING_REPO in the server .env), then restart.
-        Until then, knowledge you save is org-wide (repo: nil) and search blends all repos.
-        """
-
-      name ->
-        "You are working in repo `#{name}`. Knowledge you save is tagged `repo: #{name}`. " <>
-          "Search surfaces your repo first, org-wide knowledge second, and other repos " <>
-          "last (labeled `repo:` when from a different repo)."
-    end
-    |> String.trim()
+  @spec setup_offer(String.t() | nil) :: String.t()
+  def setup_offer(repo \\ nil) do
+    """
+    If the checkout has no AGENTS_STEWARD.md, ask the human: "This repo has no AGENTS_STEWARD.md.
+    Shall I copy Steward's default file in, or would you rather add it yourself?" The default file
+    is at #{AcsWeb.McpUrls.agents_file_url(repo)} . If they want you to do it, download it to the
+    repo root, set its `Repo:` line to the name they confirm, and never overwrite an existing file.
+    """
   end
+
+  @doc """
+  Predicate for knowledge that belongs to a different project than `repo`.
+
+  An item is elsewhere when it is tagged with another repo, or, if untagged,
+  when its scope root or app names another repo the org has tasks in. Most
+  knowledge predates repo tags, so the tag alone would miss it. With an unknown
+  repo nothing is elsewhere.
+  """
+  @spec elsewhere_filter(String.t() | nil) :: (map() -> boolean())
+  def elsewhere_filter(repo) do
+    case normalize(repo) do
+      nil ->
+        fn _item -> false end
+
+      repo ->
+        others = MapSet.delete(task_repos(), comparable(repo))
+        &elsewhere?(&1, comparable(repo), others)
+    end
+  end
+
+  defp elsewhere?(item, repo, others) do
+    case comparable(Map.get(item, :repo)) do
+      nil ->
+        roots =
+          [Map.get(item, :app), repo_for_scope(Map.get(item, :scope_path))]
+          |> Enum.concat(Enum.map(Map.get(item, :scope_paths) || [], &repo_for_scope/1))
+          |> Enum.map(&comparable/1)
+
+        repo not in roots and Enum.any?(roots, &MapSet.member?(others, &1))
+
+      tagged ->
+        tagged != repo
+    end
+  end
+
+  defp task_repos do
+    import Ecto.Query, only: [from: 2]
+
+    from(t in Acs.Acs.Task,
+      where: t.org == ^Acs.Org.current() and not is_nil(t.repo),
+      distinct: true,
+      select: t.repo
+    )
+    |> Acs.Repo.all()
+    |> MapSet.new(&comparable/1)
+  end
+
+  # `house-designer` and `house_designer` are the same project.
+  defp comparable(name) when is_binary(name) do
+    if name = normalize(name), do: String.replace(name, "-", "_")
+  end
+
+  defp comparable(_), do: nil
 
   @doc """
   Normalize a repo name: trim, lowercase, collapse to slug-safe `-`/`_` chars.
@@ -171,31 +210,7 @@ defmodule Acs.Repos do
     _ -> []
   end
 
-  defp extract_repo(content) when is_binary(content) do
-    case Regex.run(~r/(?im)repo\s*[:=]\s*([a-z0-9][a-z0-9._-]*)/, content,
-           capture: :all_but_first
-         ) do
-      [name | _] -> normalize(name)
-      _ -> nil
-    end
-  end
-
-  defp extract_repo(_), do: nil
-
   defp normalize_if_present(nil), do: nil
   defp normalize_if_present(""), do: nil
   defp normalize_if_present(value), do: normalize(value)
-
-  defp read_prompt(path) when is_binary(path) do
-    case File.read(path) do
-      {:ok, content} ->
-        case String.trim(content) do
-          "" -> nil
-          trimmed -> trimmed
-        end
-
-      {:error, _} ->
-        nil
-    end
-  end
 end

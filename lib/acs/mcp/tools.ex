@@ -303,7 +303,7 @@ defmodule Acs.MCP.Tools do
       ),
       tool_def(
         "lock_file",
-        "Lock a single file. Before the first lock, identify the current local checkout with `git rev-parse --show-toplevel`, read its AGENTS_STEWARD.md Repo: declaration, and confirm it is the repository you intend to work in. Pass that value as repo with repo_confirmed: true. The first successful lock establishes task/session repository scope; later repo mismatches fail.",
+        "Lock a single file. Before the first lock, identify the current local checkout with `git rev-parse --show-toplevel`, read its AGENTS_STEWARD.md Repo: declaration, and confirm it is the repository you intend to work in. Pass that value as repo with repo_confirmed: true. The first successful lock establishes task/session repository scope; later repo mismatches fail. If the checkout has no AGENTS_STEWARD.md, ask the human whether you should copy in Steward's default file or they will add it; get_started gives the link.",
         %{
           "agent_id" => %{"type" => "string"},
           "task_id" => %{

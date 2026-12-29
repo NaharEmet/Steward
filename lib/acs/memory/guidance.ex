@@ -121,8 +121,8 @@ defmodule Acs.Memory.Guidance do
   @repo_hint """
   The startup packet cannot reliably identify the agent's local checkout. Before the first lock,
   run `git rev-parse --show-toplevel`, read `<repo-root>/AGENTS_STEWARD.md`, and use its
-  `Repo: <name>` declaration as `lock_file(repo: "<name>")`. If the file or declaration is
-  missing, ask the human to add it; never use the ACS server checkout or invent a repo.
+  `Repo: <name>` declaration as `lock_file(repo: "<name>")`. Never use the ACS server
+  checkout or invent a repo.
   Until the first successful lock, repository-specific saves are blocked; org-wide retrieval remains available.
   """
 
@@ -242,11 +242,17 @@ defmodule Acs.Memory.Guidance do
           search_opts
       end
 
-    # Coding guidance blends by repo: current repo first, org-wide second,
-    # other repos down-ranked (see Acs.Memory.HybridSearch).
+    # Coding guidance stays on the agent's own project plus org-wide knowledge.
+    # With no known repo nothing is filtered.
+    repo =
+      if audience == :coding,
+        do: Acs.Repos.normalize(Keyword.get(opts, :repo)) || Acs.Repos.repo()
+
+    elsewhere? = Acs.Repos.elsewhere_filter(repo)
+
     search_opts =
-      if audience == :coding do
-        search_opts ++ [current_repo: Acs.Repos.repo(), repo_mode: Keyword.get(opts, :repo_mode)]
+      if repo do
+        search_opts ++ [current_repo: repo, repo_mode: Keyword.get(opts, :repo_mode) || :local]
       else
         search_opts
       end
@@ -254,6 +260,7 @@ defmodule Acs.Memory.Guidance do
     sorted =
       search_opts
       |> Acs.Memory.Search.list()
+      |> Enum.reject(elsewhere?)
       |> Enum.sort_by(& &1.importance, :desc)
 
     # Chat skips ToolGuidance — it's coding-tool noise
@@ -262,15 +269,18 @@ defmodule Acs.Memory.Guidance do
 
     packet =
       case audience do
-        :chat -> build_chat_packet(scope_path, sorted, tier)
-        :coding -> build_coding_packet(scope_path, sorted, tool_guidance, tier)
+        :chat ->
+          build_chat_packet(scope_path, sorted, tier)
+
+        :coding ->
+          scope_path |> build_coding_packet(sorted, tool_guidance, tier) |> put_repo(repo)
       end
 
     packet =
       if Keyword.get(opts, :skip_scope_context, false) do
         packet
       else
-        merge_scope_context(packet, scope_path)
+        merge_scope_context(packet, scope_path, repo)
       end
 
     merge_open_record_contests(packet, agent_id, audience)
@@ -384,13 +394,19 @@ defmodule Acs.Memory.Guidance do
               else: o
           end)
 
+        # The task's repo is authoritative; the session's repo only fills a gap.
+        repo = task_map[:repo] || Keyword.get(opts, :repo) || Acs.Repos.repo()
+
         guidance =
           generate(
             scope_path,
-            Keyword.merge([tier: tier, mode: mode, skip_scope_context: true], abac_opts)
+            Keyword.merge(
+              [tier: tier, mode: mode, skip_scope_context: true, repo: repo],
+              abac_opts
+            )
           )
 
-        claim_context = Acs.ClaimContext.for_task(task_map)
+        claim_context = Acs.ClaimContext.for_task(task_map, repo: repo)
         title = (task_map[:title] || "") |> String.downcase()
         repos = repos_from_task(task_map)
 
@@ -471,7 +487,7 @@ defmodule Acs.Memory.Guidance do
   end
 
   defp empty_packet(tier, :coding) do
-    build_coding_packet(nil, [], nil, tier)
+    nil |> build_coding_packet([], nil, tier) |> put_repo(Acs.Repos.repo())
   end
 
   defp build_coding_packet(scope_path, sorted, tool_guidance, :claim) do
@@ -482,8 +498,6 @@ defmodule Acs.Memory.Guidance do
       mode: :mcp,
       scope: scope_path,
       tier: :claim,
-      repo: Acs.Repos.repo(),
-      repo_hint: repo_hint(),
       critical_axioms:
         merge_items(
           extract_axioms(sorted, min_importance: 4),
@@ -516,8 +530,6 @@ defmodule Acs.Memory.Guidance do
       scope: scope_path,
       scope_category: scope_path,
       tier: :full,
-      repo: Acs.Repos.repo(),
-      repo_hint: repo_hint(),
       critical_axioms:
         merge_items(extract_axioms(sorted), tool_guidance, :critical_axioms, @critical_axioms_max),
       warnings: merge_items(extract_warnings(sorted), tool_guidance, :warnings, @warnings_max),
@@ -914,7 +926,7 @@ defmodule Acs.Memory.Guidance do
     String.slice(merged, 0, @knowledge_max_chars)
   end
 
-  defp merge_scope_context(%{audience: :chat} = packet, scope_path)
+  defp merge_scope_context(%{audience: :chat} = packet, scope_path, _repo)
        when scope_path in [nil, ""] do
     ctx = Acs.ClaimContext.for_scope(scope_path)
 
@@ -924,7 +936,7 @@ defmodule Acs.Memory.Guidance do
     |> Map.put(:scope_hint, @scope_hint_chat)
   end
 
-  defp merge_scope_context(packet, scope_path) when scope_path in [nil, ""] do
+  defp merge_scope_context(packet, scope_path, _repo) when scope_path in [nil, ""] do
     ctx = Acs.ClaimContext.for_scope(scope_path)
 
     packet
@@ -934,7 +946,7 @@ defmodule Acs.Memory.Guidance do
     |> maybe_put_missing_spec_nudge()
   end
 
-  defp merge_scope_context(%{audience: :chat} = packet, scope_path) do
+  defp merge_scope_context(%{audience: :chat} = packet, scope_path, _repo) do
     ctx = Acs.ClaimContext.for_scope(scope_path)
 
     packet
@@ -942,8 +954,8 @@ defmodule Acs.Memory.Guidance do
     |> Map.put(:relevant_specs, ctx.relevant_specs)
   end
 
-  defp merge_scope_context(packet, scope_path) do
-    ctx = Acs.ClaimContext.for_scope(scope_path)
+  defp merge_scope_context(packet, scope_path, repo) do
+    ctx = Acs.ClaimContext.for_scope(scope_path, repo: repo)
 
     packet
     |> Map.put(:relevant_skills, ctx.relevant_skills)
@@ -1008,8 +1020,9 @@ defmodule Acs.Memory.Guidance do
     if full != "", do: full, else: @skills_instructions_chat
   end
 
-  # Repo hint: present guidance only when no repo is declared for the session.
-  defp repo_hint do
-    if Acs.Repos.repo(), do: nil, else: @repo_hint
+  # The hint is only useful while the agent's repo is unknown.
+  defp put_repo(packet, repo) do
+    hint = if is_nil(repo), do: @repo_hint <> Acs.Repos.setup_offer()
+    Map.merge(packet, %{repo: repo, repo_hint: hint})
   end
 end

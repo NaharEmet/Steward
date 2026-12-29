@@ -29,6 +29,9 @@ defmodule AcsWeb.Router do
     plug AcsWeb.Plugs.LoginRateLimit
   end
 
+  # Plain file for agents and curl, so no session or HTML negotiation.
+  get "/agents-steward.md", AcsWeb.DocsController, :agents_file
+
   scope "/docs", AcsWeb do
     pipe_through :browser
 

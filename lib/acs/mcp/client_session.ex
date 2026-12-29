@@ -141,6 +141,36 @@ defmodule Acs.MCP.ClientSession do
 
   def get_or_assign_qualified_agent_name(_prefix, _key), do: nil
 
+  @doc """
+  Keep the agent name a caller already had, e.g. after a reconnect or restart
+  gave it a new session.
+
+  Only names under the caller's own authenticated prefix are accepted
+  (`nahar_Alice` for `nahar`), so nobody can take another person's agent name.
+  Returns the canonical name, or `nil` when `requested` is not one of theirs.
+  """
+  def resume_qualified_agent_name(prefix, requested)
+      when is_binary(prefix) and prefix != "" and is_binary(requested) do
+    own_prefix = String.downcase(normalize_user_prefix(prefix) <> "_")
+    requested = String.downcase(String.trim(requested))
+
+    pool_name =
+      Enum.find(Acs.Acs.Cache.agent_names(), &(own_prefix <> String.downcase(&1) == requested))
+
+    if pool_name do
+      name = own_prefix <> pool_name
+      session_key = current_id()
+
+      if sticky_session?(session_key) and qualified_agent_name(session_key) != name do
+        merge_put(session_key, %{qualified_agent_name: name, agent_name: pool_name})
+      end
+
+      name
+    end
+  end
+
+  def resume_qualified_agent_name(_prefix, _requested), do: nil
+
   defp qualified_agent_name(nil), do: nil
 
   defp qualified_agent_name(key) do

@@ -30,4 +30,19 @@ defmodule AcsWeb.DocsControllerTest do
     assert dockerfile =~ "COPY README.md README.md"
     refute dockerignore =~ ~r/^guides$/m
   end
+
+  test "serves the default agents file as plain text", %{conn: conn} do
+    body =
+      conn |> put_req_header("accept", "*/*") |> get("/agents-steward.md") |> text_response(200)
+
+    assert body =~ "`Repo: <your-repo-name>`"
+    refute body =~ "Repo: steward_acs"
+  end
+
+  test "fills a safe repo name into the agents file", %{conn: conn} do
+    body = conn |> get("/agents-steward.md", repo: "Acme Web`\n<b>") |> text_response(200)
+    assert body =~ "`Repo: acme-web-b-`"
+
+    assert conn |> get("/agents-steward.md?repo[]=x") |> text_response(200) =~ "<your-repo-name>"
+  end
 end

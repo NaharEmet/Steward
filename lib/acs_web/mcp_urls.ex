@@ -81,6 +81,28 @@ defmodule AcsWeb.McpUrls do
     |> Enum.find_value("", &read_prompt/1)
   end
 
+  @doc "Public URL of the default `AGENTS_STEWARD.md`, pre-filled for `repo` when given."
+  @spec agents_file_url(String.t() | nil) :: String.t()
+  def agents_file_url(repo \\ nil) do
+    url = base_url(nil) <> "/agents-steward.md"
+
+    case Acs.Repos.normalize(repo) do
+      nil -> url
+      name -> url <> "?" <> URI.encode_query(repo: name)
+    end
+  end
+
+  @doc "Default `AGENTS_STEWARD.md` contents. The `Repo:` line stays a placeholder without `repo`."
+  @spec agents_file(String.t() | nil) :: String.t()
+  def agents_file(repo \\ nil) do
+    name = Acs.Repos.normalize(repo) || "<your-repo-name>"
+
+    :code.priv_dir(:steward_acs)
+    |> Path.join(@coding_system_prompt_file)
+    |> File.read!()
+    |> String.replace("`Repo: <your-repo-name>`", "`Repo: #{name}`")
+  end
+
   @doc "One paste that lets a coding agent configure the current project for this organization."
   @spec project_setup_prompt(URI.t() | nil) :: String.t()
   def project_setup_prompt(uri \\ nil) do
@@ -97,7 +119,7 @@ defmodule AcsWeb.McpUrls do
     Do the setup now:
     1. Inspect the repository and its existing agent/MCP files. Preserve all existing instructions and MCP servers.
     2. Configure a project-local MCP server named `steward` at `#{mcp_url}` using this coding client's native format. Use URL/OAuth only—do not add API keys or headers. If only a user-level MCP configuration is supported, explain that before changing files outside this project.
-    3. Create or update `AGENTS_STEWARD.md` from the instruction block below. Replace `Repo: steward_acs` with `Repo: <this repository's name>` after verifying the repository root with `git rev-parse --show-toplevel`.
+    3. Create or update `AGENTS_STEWARD.md` from the instruction block below. Set its `Repo:` line to this repository's name after verifying the repository root with `git rev-parse --show-toplevel`.
     4. Ensure the root `AGENTS.md` contains: `Check if @AGENTS_STEWARD.md exists. If yes, follow the instructions there.` Do not replace unrelated project instructions.
     5. Validate every configuration file you changed. Do not commit secrets. The organization URL and agent instructions are safe to commit.
     6. Tell me which files changed and the exact restart/reconnect step. After I complete browser OAuth and reconnect, call `get_started(audience: "coding")` to verify the organization and tools.

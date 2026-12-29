@@ -58,6 +58,12 @@ defmodule AcsWeb.McpUrlsTest do
     assert prompt =~ "Steward ACS — Agent Instructions"
     assert prompt =~ "get_present_status"
     assert prompt =~ "create_work"
+    assert prompt =~ "close_work"
+
+    # Every project gets this file, so nothing in it may be about Steward's own.
+    for own <- ["localhost", "prod.stewardacs.xyz", "lib/acs", "`/lib/`"] do
+      refute prompt =~ own
+    end
   end
 
   test "project setup prompt carries the organization URL and safe merge workflow" do

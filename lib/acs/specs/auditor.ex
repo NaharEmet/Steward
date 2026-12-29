@@ -30,6 +30,14 @@ defmodule Acs.Specs.Auditor do
     GenServer.cast(__MODULE__, :trigger)
   end
 
+  @doc """
+  Audits an org's (or `:all`) entries again if they have no stored verdict.
+
+  Failed audits are only remembered in this process, so forgetting them is
+  enough to retry them.
+  """
+  def forget_audited(org), do: GenServer.cast(__MODULE__, {:forget_audited, org})
+
   @doc "Queue a single-entry audit after documents_propose / specs_propose."
   def audit_soon(app, path) when is_binary(app) and is_binary(path) do
     if Process.whereis(__MODULE__) do
@@ -113,6 +121,13 @@ defmodule Acs.Specs.Auditor do
   def handle_cast(:trigger, state) do
     send(self(), :audit)
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:forget_audited, org}, state) do
+    send(self(), :audit)
+    audited = MapSet.reject(state.audited, &(org == :all or elem(&1, 0) == org))
+    {:noreply, %{state | audited: audited}}
   end
 
   @impl true

@@ -106,6 +106,46 @@ defmodule Acs.Memory.RecordVerifierTest do
     refute RecordVerifier.pending?(r, @future)
   end
 
+  test "a check that keeps failing stops after 3 tries until it is requeued" do
+    id = save_ledger([%{"type" => "task", "ref" => closed_task()}])
+    test = self()
+
+    fail = fn _id, _payload, _evidence ->
+      send(test, :called)
+      {:error, :provider_down}
+    end
+
+    later = DateTime.add(DateTime.utc_now(), -1) |> DateTime.to_iso8601()
+
+    for attempt <- 1..3 do
+      assert RecordVerifier.pending?(row(id), @future)
+      assert {:error, :provider_down} = RecordVerifier.verify_row(row(id), fail)
+      assert_received :called
+      assert flags(id)["audit_attempts"] == attempt
+      refute RecordVerifier.pending?(row(id), @future)
+
+      # Let the backoff run out.
+      expired = Map.replace(flags(id), "audit_retry_at", later)
+      Acs.Memory.AuditRetry.write(row(id).id, expired)
+    end
+
+    refute RecordVerifier.pending?(row(id), @future)
+    assert flags(id)["audit_gave_up"]
+
+    assert Acs.Memory.AuditRetry.requeue(Acs.Org.current()) == 1
+    assert RecordVerifier.pending?(row(id), @future)
+    assert :approved = RecordVerifier.verify_row(row(id), stub("consistent"))
+    refute flags(id)["audit_gave_up"]
+  end
+
+  test "a check that raises or exits counts as a failed try" do
+    id = save_ledger([%{"type" => "task", "ref" => closed_task()}])
+
+    assert {:error, _} = RecordVerifier.verify_row(row(id), fn _, _, _ -> raise "boom" end)
+    assert {:error, _} = RecordVerifier.verify_row(row(id), fn _, _, _ -> exit(:timeout) end)
+    assert flags(id)["audit_attempts"] == 2
+  end
+
   test "open contests reach the author's guidance packet until resolved" do
     id = save_ledger([%{"type" => "task", "ref" => closed_task()}])
     :contested = RecordVerifier.verify_row(row(id), stub("contradicted", ["declined"]))

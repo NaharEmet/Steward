@@ -88,8 +88,14 @@ approval_mode = "approve"
 [mcp_servers.steward.tools.get_locked_files]
 approval_mode = "approve"
 
+[mcp_servers.steward.tools.list_error_traces]
+approval_mode = "approve"
+
 [mcp_servers.axiom]
 url = "https://mcp.axiom.co/mcp"
+
+[mcp_servers.neon]
+url = "https://mcp.neon.tech/mcp"
 
 [mcp_servers.infisical]
 command = "sh"
